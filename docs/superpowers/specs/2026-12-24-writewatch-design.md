@@ -29,7 +29,8 @@ Cries wolf; becomes a resource hog; reveals what a user has installed.
 2. **Suspect** (starting values, to be tuned): after 7 days of history, today > 5x typical and > 1 GB;
    or > 5x the community busy day and > 1 GB; or > 50 GB in a day regardless.
 3. **Inspect:** trace that app's file writes for up to 10 minutes. Flag rewriting when bytes
-   written to a file exceed 20x its size.
+   written to a file exceed 20x its size. Writes to a temp file renamed over a target count
+   against the target.
 4. **Alert:** tray notification with app, amount, normal, files; Details / Expected / Snooze.
    The drive's own total-writes counter is shown for context. Traced writes are not the same
    as physical SSD writes (caching), and the UI must not claim they are.
