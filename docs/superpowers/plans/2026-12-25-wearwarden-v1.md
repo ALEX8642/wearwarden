@@ -193,6 +193,8 @@ A segment survives only if it is a known-folder token or equals (ignoring case) 
 
 **Consumes:** `FileEvent`. **Produces:** `fn inspect(pids: &[u32], limit: Duration) -> Result<Vec<FileEvent>, TraceError>`; one trace at a time, `limit` capped at 600 s, events for other processes dropped on arrival, writes aggregated per file so memory stays bounded.
 
+Follow `docs/spike-results.md`: duplicate and paging filters, large buffers, and close the open-file name gap (test: a file held open since before the trace is named).
+
 - [ ] **Step 1:** Elevated test using the spike rewriter: `find_rewrites(&inspect(..)?)` reports `index.json`.
 - [ ] **Step 2:** Fails. **Step 3:** Implement from the spike's findings. **Step 4:** Passes. **Step 5:** Commit.
 
