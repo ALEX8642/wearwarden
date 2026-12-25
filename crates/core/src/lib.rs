@@ -1,4 +1,5 @@
 pub mod day;
+pub mod diag;
 pub mod drive;
 pub mod engine;
 pub mod guard;
@@ -6,6 +7,7 @@ pub mod index;
 pub mod paths;
 pub mod present;
 pub mod protocol;
+pub mod report;
 pub mod rewrite;
 pub mod rules;
 pub mod sample;

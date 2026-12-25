@@ -1,0 +1,206 @@
+//! Exactly what a bug report holds. The relay rejects anything else.
+use crate::diag::{Code, Entry};
+use serde::Serialize;
+
+/// The most the relay accepts.
+pub const LIMIT: usize = 16_000;
+const DESCRIPTION: usize = 2000;
+const FAULTS: usize = 20;
+const WEEK: u64 = 7 * 86_400;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Part {
+    Service,
+    Tray,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Fault {
+    pub part: Part,
+    pub code: Code,
+    pub location: String,
+    pub os_error: Option<i32>,
+    pub count: u32,
+}
+
+impl Fault {
+    pub fn new(part: Part, entry: &Entry) -> Self {
+        Self {
+            part,
+            code: entry.code,
+            location: entry.location.clone(),
+            os_error: entry.os_error,
+            count: entry.count,
+        }
+    }
+}
+
+/// Whether one of the app's parts is working.
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
+pub struct Working {
+    pub name: String,
+    pub ok: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Report {
+    Auto {
+        version: String,
+        windows_build: u32,
+        #[serde(flatten)]
+        fault: Fault,
+    },
+    Manual {
+        version: String,
+        windows_build: u32,
+        description: String,
+        parts: Vec<Working>,
+        errors: Vec<Fault>,
+        debug_log: Option<String>,
+    },
+}
+
+pub fn auto(version: &str, windows_build: u32, fault: Fault) -> Report {
+    Report::Auto {
+        version: version.to_string(),
+        windows_build,
+        fault,
+    }
+}
+
+/// The user's words plus what helps to read them, cut to what the relay accepts.
+pub fn manual(
+    version: &str,
+    windows_build: u32,
+    description: &str,
+    parts: Vec<Working>,
+    mut faults: Vec<Fault>,
+    debug_log: Option<String>,
+) -> Report {
+    faults.truncate(FAULTS);
+    let mut description: String = description.chars().take(DESCRIPTION).collect();
+    let mut log = debug_log;
+    loop {
+        let report = Report::Manual {
+            version: version.to_string(),
+            windows_build,
+            description: description.clone(),
+            parts: parts.clone(),
+            errors: faults.clone(),
+            debug_log: log.clone(),
+        };
+        if serde_json::to_vec(&report).map_or(0, |b| b.len()) <= LIMIT {
+            return report;
+        }
+        // Give up the oldest debug lines first, then errors, then the user's words.
+        if let Some(text) = log.take() {
+            let mut at = text.len() / 2 + 1;
+            while at < text.len() && !text.is_char_boundary(at) {
+                at += 1;
+            }
+            log = text.get(at..).filter(|t| !t.is_empty()).map(str::to_string);
+        } else if faults.len() > 1 {
+            faults.truncate(faults.len() / 2);
+        } else {
+            let keep = description.chars().count() / 2;
+            description = description.chars().take(keep).collect();
+        }
+    }
+}
+
+/// What makes two automatic reports the same one.
+pub fn key(version: &str, fault: &Fault) -> String {
+    format!(
+        "{version} {:?} {} {} {:?}",
+        fault.part,
+        fault.code.as_str(),
+        fault.location,
+        fault.os_error
+    )
+}
+
+pub fn due(sent: &[(String, u64)], version: &str, fault: &Fault, now: u64) -> bool {
+    let key = key(version, fault);
+    !sent
+        .iter()
+        .any(|(k, at)| *k == key && now < at.saturating_add(WEEK))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry() -> Entry {
+        Entry {
+            code: Code::Trace,
+            location: "crates/service/src/app.rs:7".into(),
+            os_error: Some(5),
+            count: 2,
+            first: 1,
+            last: 9,
+        }
+    }
+
+    fn json<T: Serialize>(t: &T) -> serde_json::Value {
+        serde_json::to_value(t).unwrap()
+    }
+
+    fn keys(v: &serde_json::Value) -> Vec<&str> {
+        v.as_object().unwrap().keys().map(String::as_str).collect()
+    }
+
+    #[test]
+    fn an_automatic_report_holds_only_fixed_fields() {
+        let r = json(&auto("0.1.0", 26300, Fault::new(Part::Service, &entry())));
+        assert_eq!(
+            keys(&r),
+            [
+                "code",
+                "count",
+                "kind",
+                "location",
+                "os_error",
+                "part",
+                "version",
+                "windows_build"
+            ]
+        );
+        assert_eq!(
+            (r["kind"].as_str(), r["code"].as_str(), r["part"].as_str()),
+            (Some("auto"), Some("trace"), Some("service"))
+        );
+    }
+
+    #[test]
+    fn every_code_is_sent_as_its_stable_name() {
+        for code in Code::ALL {
+            assert_eq!(json(&code), code.as_str());
+        }
+    }
+
+    #[test]
+    fn a_long_report_is_cut_to_fit_the_relay() {
+        let text = "é\u{1}".repeat(5000);
+        let log = "1 tick 1\n".repeat(5000);
+        let faults = vec![Fault::new(Part::Tray, &entry()); 500];
+        let report = manual("0.1.0", 26300, &text, vec![], faults, Some(log));
+        assert!(serde_json::to_vec(&report).unwrap().len() <= LIMIT);
+        let r = json(&report);
+        assert_eq!(r["kind"], "manual");
+        assert!(r["description"].as_str().unwrap().chars().count() <= 2000);
+        assert!(!r["errors"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn one_report_per_error_per_version_per_week() {
+        let fault = Fault::new(Part::Service, &entry());
+        let sent = vec![(key("0.1.0", &fault), 1_000_000)];
+        assert!(!due(&sent, "0.1.0", &fault, 1_000_000 + 86_400));
+        assert!(due(&sent, "0.1.0", &fault, 1_000_000 + 7 * 86_400));
+        assert!(due(&sent, "0.1.1", &fault, 1_000_001));
+        // A clock set back must not send everything again.
+        assert!(!due(&sent, "0.1.0", &fault, 5));
+    }
+}
