@@ -14,9 +14,11 @@ use std::{
 };
 use wearwarden_core::{
     day::day_number,
+    diag::Code,
     engine::{Engine, Inspect},
     guard::is_local_file_path,
-    protocol::{Request, Response},
+    protocol::{Request, Response, Status},
+    recorder,
     rewrite::FileEvent,
     sample::AppKey,
     store::Store,
@@ -158,8 +160,17 @@ fn engine_loop(
         // A --data folder is for testing from a console.
         std::fs::create_dir_all(&options.data).map_err(|e| e.to_string())?;
     }
-    let config = config::load(&options.data);
-    let store = Store::open(&options.data.join("history.db")).map_err(|e| e.to_string())?;
+    recorder::start(&options.data, true);
+    recorder::install_panic_hook();
+    let config = config::load(&options.data).unwrap_or_else(|| {
+        recorder::fault(Code::Config, None);
+        config::Config::default()
+    });
+    let store = Store::open(&options.data.join("history.db")).map_err(|e| {
+        recorder::fault(Code::History, None);
+        recorder::stop();
+        e.to_string()
+    })?;
     let mut engine = Engine::new(store, defaults::exclusions());
 
     let timer = tx.clone();
@@ -175,15 +186,19 @@ fn engine_loop(
     let limit = options.inspect;
     trace::stop_stale();
     thread::spawn(move || {
-        for job in queue {
-            let events = trace::inspect(&job.pids, limit).unwrap_or_else(|e| {
-                eprintln!("trace failed: {e}");
-                Vec::new()
-            });
-            if results.send(Message::Inspected(job.app, events)).is_err() {
-                break;
+        recorder::supervise("trace", || {
+            for job in &queue {
+                recorder::debug("trace of processes", job.pids.len() as u64);
+                let events = trace::inspect(&job.pids, limit).unwrap_or_else(|_| {
+                    recorder::fault(Code::Trace, None);
+                    Vec::new()
+                });
+                recorder::debug("trace events", events.len() as u64);
+                if results.send(Message::Inspected(job.app, events)).is_err() {
+                    break;
+                }
             }
-        }
+        });
     });
 
     let requests = tx.clone();
@@ -195,7 +210,7 @@ fn engine_loop(
             .map_or(1, |d| d.as_secs()),
     );
     thread::spawn(move || {
-        let served = pipe::serve(pipe::NAME, &sid, |request| {
+        let mut answer = |request| {
             let (reply, answer) = mpsc::channel();
             if requests.send(Message::Request(request, reply)).is_err() {
                 return Response::Error("stopping".into());
@@ -203,17 +218,23 @@ fn engine_loop(
             answer
                 .recv()
                 .unwrap_or_else(|_| Response::Error("stopping".into()))
+        };
+        recorder::supervise("pipe", || {
+            if let Err(e) = pipe::serve(pipe::NAME, &sid, &mut answer) {
+                recorder::fault(Code::Pipe, e.raw_os_error());
+                // A name still held takes a moment to come free.
+                thread::sleep(Duration::from_secs(5));
+            }
         });
-        if let Err(e) = served {
-            eprintln!("pipe failed: {e}");
-        }
     });
+    recorder::set_working("sampling", true);
 
     let mut publishers = Publishers::default();
     for message in rx {
         match message {
             Message::Tick => {
                 let found = sample_win::sample(&mut |p| publishers.of(p));
+                recorder::debug("processes sampled", found.len() as u64);
                 let (samples, paths): (Vec<_>, Vec<_>) = found.into_iter().unzip();
                 let jobs_now = engine.tick(today(), &samples);
                 if !jobs_now.is_empty() {
@@ -221,6 +242,7 @@ fn engine_loop(
                 }
                 for job in jobs_now {
                     println!("inspecting {}", job.app.program);
+                    recorder::debug("inspecting", 1);
                     let at = samples.iter().position(|s| s.app == job.app);
                     if let Some(at) = at.filter(|_| engine.needs_version(&job.app)) {
                         if let Some(version) = signer::version(&paths[at]) {
@@ -231,6 +253,18 @@ fn engine_loop(
                 }
             }
             Message::Inspected(app, events) => engine.inspected(&app, events),
+            Message::Request(Request::GetStatus, reply) => {
+                let _ = reply.send(Response::Status(Status {
+                    version: env!("CARGO_PKG_VERSION").into(),
+                    parts: recorder::parts(),
+                    errors: recorder::errors(),
+                    debug_log: recorder::debug_tail(8000),
+                }));
+            }
+            Message::Request(Request::SetDebug(on), reply) => {
+                recorder::set_debug(on);
+                let _ = reply.send(Response::Ok);
+            }
             Message::Request(Request::SilentUpdates, reply) => {
                 let _ = reply.send(Response::Flag(config.silent_updates && release_key().is_some()));
             }
@@ -253,6 +287,7 @@ fn engine_loop(
                     // One answer for every failure: it must not describe files the caller cannot see.
                     let failed = |e| {
                         eprintln!("update refused: {e}");
+                        recorder::fault(Code::Update, None);
                         Response::Error("update refused".into())
                     };
                     let _ = reply.send(done.map_or_else(failed, |()| Response::Ok));
@@ -264,10 +299,15 @@ fn engine_loop(
             Message::Save => engine.save(),
             Message::Stop => break,
         }
+        if let Some(code) = engine.take_fault() {
+            recorder::fault(code, None);
+        }
+        recorder::flush_due();
     }
     engine.save();
     // A trace may be mid-way; do not leave its session behind.
     trace::stop_stale();
+    recorder::stop();
     Ok(())
 }
 

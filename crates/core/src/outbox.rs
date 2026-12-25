@@ -59,21 +59,27 @@ impl Outbox {
     }
 
     /// Queue the automatic reports that are due, returning how many.
-    pub fn queue_auto(&self, version: &str, windows_build: u32, faults: &[Fault], now: u64) -> usize {
+    /// Each fault comes with when it last happened.
+    pub fn queue_auto(&self, version: &str, windows_build: u32, faults: &[(u64, Fault)], now: u64) -> usize {
         let record = self.0.join("auto-sent.json");
         let mut sent: Vec<(String, u64)> = fs::read(&record)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
         let mut queued = 0;
-        for fault in faults {
+        for (last, fault) in faults {
             // A network that is down is not a bug, and could not be reported anyway.
-            if matches!(fault.code, Code::Download | Code::Send) || !report::due(&sent, version, fault, now) {
+            let key = report::key(version, fault);
+            // Nothing new since it was last reported.
+            let old = sent.iter().any(|(k, at)| *k == key && last <= at);
+            if old
+                || matches!(fault.code, Code::Download | Code::Send)
+                || !report::due(&sent, version, fault, now)
+            {
                 continue;
             }
             let body = serde_json::to_vec(&report::auto(version, windows_build, fault.clone()));
             if body.is_ok_and(|body| self.add(&body, now).is_ok()) {
-                let key = report::key(version, fault);
                 sent.retain(|(k, _)| *k != key);
                 sent.push((key, now));
                 queued += 1;
@@ -154,9 +160,18 @@ mod tests {
     #[test]
     fn automatic_reports_are_weekly_and_skip_network_failures() {
         let out = outbox("auto");
-        let faults = [fault(Code::Trace), fault(Code::Download), fault(Code::Send)];
-        assert_eq!(out.queue_auto("0.1.0", 1, &faults, 100), 1);
-        assert_eq!(out.queue_auto("0.1.0", 1, &faults, 200), 0);
-        assert_eq!(out.queue_auto("0.1.0", 1, &faults, 100 + 8 * 86_400), 1);
+        let at = |last| {
+            [
+                (last, fault(Code::Trace)),
+                (last, fault(Code::Download)),
+                (last, fault(Code::Send)),
+            ]
+        };
+        let week = 7 * 86_400;
+        assert_eq!(out.queue_auto("0.1.0", 1, &at(90), 100), 1);
+        assert_eq!(out.queue_auto("0.1.0", 1, &at(150), 200), 0);
+        // A week on, an error that has not happened again is old news.
+        assert_eq!(out.queue_auto("0.1.0", 1, &at(90), 100 + week), 0);
+        assert_eq!(out.queue_auto("0.1.0", 1, &at(150), 100 + week), 1);
     }
 }

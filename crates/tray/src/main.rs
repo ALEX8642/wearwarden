@@ -9,10 +9,22 @@ mod dialog;
 #[cfg(windows)]
 mod download;
 #[cfg(windows)]
+mod report_window;
+#[cfg(windows)]
+mod send;
+#[cfg(windows)]
 mod settings;
+#[cfg(windows)]
+mod system;
+
+#[cfg(windows)]
+use wearwarden_core::recorder;
 
 #[cfg(windows)]
 fn main() {
+    let _ = std::fs::create_dir_all(settings::folder());
+    recorder::start(&settings::folder(), false);
+    recorder::install_panic_hook();
     app::run();
 }
 

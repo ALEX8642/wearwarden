@@ -15,11 +15,14 @@ pub fn data_dir() -> PathBuf {
     PathBuf::from(base).join("WearWarden")
 }
 
-pub fn load(dir: &Path) -> Config {
-    std::fs::read(dir.join("config.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+/// `None` for a file that is there but cannot be understood.
+pub fn load(dir: &Path) -> Option<Config> {
+    match std::fs::read(dir.join("config.json")) {
+        // A byte order mark is what Windows PowerShell writes before UTF-8.
+        Ok(bytes) => serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes)).ok(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Config::default()),
+        Err(_) => None,
+    }
 }
 
 #[cfg(test)]

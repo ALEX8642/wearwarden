@@ -1,11 +1,11 @@
 //! All of WearWarden's networking: the community list and update checks, as a normal user.
-use crate::{client, settings};
+use crate::{client, send, settings};
 use std::{
     io::Read,
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use wearwarden_core::{present::should_fetch, protocol::Request};
+use wearwarden_core::{diag::Code, present::should_fetch, protocol::Request, recorder};
 
 const INDEX: &str = "https://raw.githubusercontent.com/ALEX8642/wearwarden/main/index/index.json";
 const LATEST: &str = "https://api.github.com/repos/ALEX8642/wearwarden/releases/latest";
@@ -13,7 +13,19 @@ const LARGEST: u64 = 5_000_000;
 const LARGEST_PACKAGE: u64 = 100_000_000;
 
 fn get_bytes(url: &str, largest: u64) -> Option<Vec<u8>> {
-    let response = ureq::get(url).header("User-Agent", "wearwarden").call().ok()?;
+    let response = match ureq::get(url).header("User-Agent", "wearwarden").call() {
+        Ok(response) => response,
+        // Nothing published yet is not a failure.
+        Err(ureq::Error::StatusCode(404)) => return None,
+        Err(e) => {
+            let status = match e {
+                ureq::Error::StatusCode(code) => Some(code.into()),
+                _ => None,
+            };
+            recorder::fault(Code::Download, status);
+            return None;
+        }
+    };
     let mut bytes = Vec::new();
     response
         .into_body()
@@ -94,8 +106,11 @@ pub fn run(shared: Arc<Mutex<settings::Settings>>, notify: impl Fn(&str)) {
                     Ok(wearwarden_core::protocol::Response::Ok)
                 );
                 if accepted && std::fs::read_to_string(&cache).ok().as_deref() != Some(&text) {
-                    let _ = std::fs::create_dir_all(settings::folder());
-                    let _ = std::fs::write(&cache, &text);
+                    let saved = std::fs::create_dir_all(settings::folder())
+                        .and_then(|()| std::fs::write(&cache, &text));
+                    if let Err(e) = saved {
+                        recorder::fault(Code::Settings, e.raw_os_error());
+                    }
                 }
             }
         }
@@ -115,6 +130,11 @@ pub fn run(shared: Arc<Mutex<settings::Settings>>, notify: impl Fn(&str)) {
         }
         let _ = client::ask(&Request::SetSensitivity(choices.sensitivity));
         let _ = client::ask(&choices.exclusions());
+        if choices.auto_reports == Some(true) {
+            send::queue_automatic();
+        }
+        send::flush();
+        recorder::flush_due();
         std::thread::sleep(Duration::from_secs(600));
     }
 }

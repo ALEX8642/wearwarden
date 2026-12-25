@@ -96,11 +96,12 @@ pub fn manual(
         }
         // Give up the oldest debug lines first, then errors, then the user's words.
         if let Some(text) = log.take() {
-            let mut at = text.len() / 2 + 1;
-            while at < text.len() && !text.is_char_boundary(at) {
-                at += 1;
-            }
-            log = text.get(at..).filter(|t| !t.is_empty()).map(str::to_string);
+            // Cut after a line end: the relay refuses half a line.
+            let half = text.len() / 2;
+            let end = text.as_bytes()[half..].iter().position(|b| *b == b'\n');
+            log = end
+                .map(|at| text[half + at + 1..].to_string())
+                .filter(|t| !t.is_empty());
         } else if faults.len() > 1 {
             faults.truncate(faults.len() / 2);
         } else {
@@ -191,6 +192,23 @@ mod tests {
         assert_eq!(r["kind"], "manual");
         assert!(r["description"].as_str().unwrap().chars().count() <= 2000);
         assert!(!r["errors"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_cut_debug_log_keeps_whole_lines() {
+        for extra in 0..40 {
+            let log = format!(
+                "{}{}",
+                "x".repeat(extra),
+                "\n1700000000 processes sampled 312".repeat(900)
+            );
+            let r = json(&manual("0.1.0", 1, "", vec![], vec![], Some(log)));
+            let kept = r["debug_log"].as_str().unwrap();
+            assert!(
+                kept.lines().all(|l| l == "1700000000 processes sampled 312"),
+                "{extra}"
+            );
+        }
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! The tray icon, its menu, and a timer that looks for new alerts.
-use crate::{client, dialog, download, settings};
+use crate::{client, dialog, download, report_window, send, settings, system};
 use std::{
     collections::HashSet,
     mem, ptr,
@@ -12,9 +12,11 @@ use tray_icon::{
     Icon, TrayIconBuilder,
 };
 use wearwarden_core::{
+    diag::Code,
     engine::Alert,
-    present::size,
+    present::{size, status_text},
     protocol::{Request, Response},
+    recorder,
     rules::Sensitivity,
     sample::AppKey,
 };
@@ -25,7 +27,14 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 const POLL: Duration = Duration::from_secs(30);
 
 fn notify(text: &str) {
-    let _ = Toast::new("WearWarden").title("WearWarden").text1(text).show();
+    if Toast::new("WearWarden")
+        .title("WearWarden")
+        .text1(text)
+        .show()
+        .is_err()
+    {
+        recorder::fault(Code::Notify, None);
+    }
 }
 
 fn icon() -> Icon {
@@ -77,9 +86,38 @@ fn show_top() {
             .collect::<Vec<_>>()
             .join("\n"),
         Some(_) => "Nothing recorded yet.".into(),
-        None => "The WearWarden service is not running.".into(),
+        None => return unreachable_service(),
     };
     dialog::info(&format!("Most written in the last 7 days\n\n{text}"));
+}
+
+fn unreachable_service() {
+    let question = "The WearWarden service is not responding.\n\nReport this problem?";
+    if dialog::confirm(question) {
+        report_window::show();
+    }
+}
+
+fn show_status() {
+    let Some(Response::Status(status)) = ask(Request::GetStatus) else {
+        dialog::info(&status_text(None, &recorder::errors()));
+        return unreachable_service();
+    };
+    dialog::info(&status_text(Some(&status), &recorder::errors()));
+}
+
+/// Asked once, and No is the default.
+fn ask_about_reports(shared: &Mutex<settings::Settings>) {
+    let Ok(mut s) = shared.lock() else { return };
+    if s.auto_reports.is_some() {
+        return;
+    }
+    s.auto_reports = Some(dialog::confirm(
+        "Send error reports automatically?\n\nIf WearWarden itself fails, it can send the error \
+         code, its version and your Windows build to its developer. No file paths, program names \
+         or personal details. You can change this in the tray menu.",
+    ));
+    settings::save(&s);
 }
 
 pub fn run() {
@@ -108,6 +146,10 @@ pub fn run() {
     let download_list = CheckMenuItem::new("Download community list", true, choices.download_list, None);
     let check_updates = CheckMenuItem::new("Check for updates", true, choices.check_updates, None);
     let delete = MenuItem::new("Delete history\u{2026}", true, None);
+    let status = MenuItem::new("Status", true, None);
+    let debug = CheckMenuItem::new("Debug logging (24 hours)", true, false, None);
+    let auto_reports = CheckMenuItem::new("Send error reports automatically", true, false, None);
+    let report = MenuItem::new("Report a problem\u{2026}", true, None);
     let quit = MenuItem::new("Quit", true, None);
     let menu = Menu::new();
     let built = levels
@@ -124,6 +166,11 @@ pub fn run() {
                 &check_updates,
                 &delete,
                 &PredefinedMenuItem::separator(),
+                &status,
+                &debug,
+                &auto_reports,
+                &report,
+                &PredefinedMenuItem::separator(),
                 &quit,
             ])
         });
@@ -135,11 +182,16 @@ pub fn run() {
         .build()
         .expect("tray icon");
 
+    ask_about_reports(&shared);
+    auto_reports.set_checked(shared.lock().is_ok_and(|s| s.auto_reports == Some(true)));
+
     let worker = shared.clone();
     std::thread::spawn(move || download::run(worker, notify));
 
     let mut announced = HashSet::new();
     let mut polled: Option<Instant> = None;
+    let mut debug_until: Option<Instant> = None;
+    let mut misses = 0u32;
     unsafe { SetTimer(ptr::null_mut(), 0, 200, None) };
     let mut message: MSG = unsafe { mem::zeroed() };
     while unsafe { GetMessageW(&mut message, ptr::null_mut(), 0, 0) } > 0 {
@@ -149,6 +201,15 @@ pub fn run() {
         }
         if polled.is_none_or(|at| at.elapsed() >= POLL) {
             polled = Some(Instant::now());
+            // One miss can be the service still starting.
+            misses = match ask(Request::GetStatus) {
+                Some(_) => 0,
+                None => misses.saturating_add(1),
+            };
+            if misses == 2 {
+                recorder::fault(Code::ServiceUnreachable, system::service_state());
+            }
+            debug.set_checked(debug_until.is_some_and(|until| Instant::now() < until));
             let found = alerts();
             list_excluded(&excluded, &mut excluded_items);
             open_alerts.set_text(format!("Alerts ({})", found.len()));
@@ -183,6 +244,15 @@ pub fn run() {
             if dialog::confirm("Delete all recorded history on this PC?") {
                 ask(Request::DeleteHistory);
             }
+        } else if id == status.id() {
+            show_status();
+        } else if id == report.id() {
+            report_window::show();
+        } else if id == debug.id() {
+            let on = debug.is_checked();
+            debug_until = on.then(|| Instant::now() + Duration::from_secs(86_400));
+            recorder::set_debug(on);
+            ask(Request::SetDebug(on));
         } else if id == quit.id() {
             break;
         } else {
@@ -200,6 +270,15 @@ pub fn run() {
             }
             s.download_list = download_list.is_checked();
             s.check_updates = check_updates.is_checked();
+            if id == auto_reports.id() {
+                s.auto_reports = Some(auto_reports.is_checked());
+                if auto_reports.is_checked() {
+                    std::thread::spawn(|| {
+                        send::queue_automatic();
+                        send::flush();
+                    });
+                }
+            }
             settings::save(&s);
         }
     }

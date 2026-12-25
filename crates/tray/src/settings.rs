@@ -1,7 +1,7 @@
 //! The user's choices. Written only when one changes.
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use wearwarden_core::{rules::Sensitivity, sample::AppKey};
+use wearwarden_core::{diag::Code, recorder, rules::Sensitivity, sample::AppKey};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -12,6 +12,8 @@ pub struct Settings {
     /// The user's changes to the built-in excluded programs.
     pub excluded_add: Vec<AppKey>,
     pub excluded_remove: Vec<AppKey>,
+    /// Unset until the user has been asked.
+    pub auto_reports: Option<bool>,
 }
 
 impl Default for Settings {
@@ -22,6 +24,7 @@ impl Default for Settings {
             sensitivity: Sensitivity::Normal,
             excluded_add: Vec::new(),
             excluded_remove: Vec::new(),
+            auto_reports: None,
         }
     }
 }
@@ -38,9 +41,12 @@ pub fn load() -> Settings {
 }
 
 pub fn save(settings: &Settings) {
-    let _ = std::fs::create_dir_all(folder());
-    if let Ok(json) = serde_json::to_vec_pretty(settings) {
-        let _ = std::fs::write(folder().join("settings.json"), json);
+    let written = std::fs::create_dir_all(folder()).and_then(|()| {
+        let json = serde_json::to_vec_pretty(settings)?;
+        std::fs::write(folder().join("settings.json"), json)
+    });
+    if let Err(e) = written {
+        recorder::fault(Code::Settings, e.raw_os_error());
     }
 }
 

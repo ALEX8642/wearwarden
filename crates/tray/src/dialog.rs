@@ -122,16 +122,21 @@ fn share(id: u64, ask: impl Fn(Request) -> Option<Response>) {
     };
     let question = format!("This is everything that will be sent:\n\n{text}\n\n{SHARE_WARNING}\n\nOpen it?");
     if confirm(&question) {
-        let (verb, url) = (wide("open"), wide(&share_url(&text)));
-        unsafe {
-            ShellExecuteW(
-                ptr::null_mut(),
-                verb.as_ptr(),
-                url.as_ptr(),
-                ptr::null(),
-                ptr::null(),
-                1,
-            )
-        };
+        open(&share_url(&text));
     }
+}
+
+/// Open a link or folder with whatever Windows uses for it.
+pub fn open(target: &str) {
+    let (verb, target) = (wide("open"), wide(target));
+    unsafe {
+        ShellExecuteW(
+            ptr::null_mut(),
+            verb.as_ptr(),
+            target.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            1,
+        )
+    };
 }
