@@ -2,6 +2,7 @@
 use wearwarden_core::{index::Exclusions, sample::AppKey};
 
 const LAUNCHERS: &[(&str, &[&str])] = &[
+    ("Epic Games Inc.", &["epicgameslauncher.exe"]),
     ("Valve Corp.", &["steam.exe", "steamwebhelper.exe", "steamservice.exe"]),
     ("UBISOFT ENTERTAINMENT INC.", &["ubisoftconnect.exe", "upc.exe"]),
     // Two spaces, exactly as GOG's certificate has it.

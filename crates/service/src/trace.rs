@@ -121,8 +121,8 @@ impl State {
     }
 }
 
-/// Stop a session left behind by an earlier crash.
-fn stop_stale() {
+/// Stop a session left behind by a crash or a kill. It would otherwise run until reboot.
+pub fn stop_stale() {
     #[repr(C)]
     struct Props {
         p: EVENT_TRACE_PROPERTIES,

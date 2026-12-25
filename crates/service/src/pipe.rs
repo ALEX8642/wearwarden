@@ -2,10 +2,10 @@
 //! the installing user may open it. Each connection carries one request and one reply.
 use crate::util::{wide, Handle};
 use std::{
-    fs::{File, OpenOptions},
+    fs::File,
     io,
     mem::{self, ManuallyDrop},
-    os::windows::{fs::OpenOptionsExt, io::FromRawHandle},
+    os::windows::io::FromRawHandle,
     ptr,
 };
 use wearwarden_core::protocol::{read_message, write_message, Request, Response};
@@ -80,8 +80,10 @@ pub fn serve(name: &str, user_sid: &str, mut answer: impl FnMut(Request) -> Resp
     }
 }
 
-/// One request, one reply.
-pub fn ask(name: &str, request: &Request) -> io::Result<Response> {
+/// The client side, as the tray does it.
+#[cfg(test)]
+fn ask(name: &str, request: &Request) -> io::Result<Response> {
+    use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
     let mut pipe = OpenOptions::new().access_mode(CLIENT_ACCESS).open(name)?;
     write_message(&mut pipe, request)?;
     read_message(&mut pipe)

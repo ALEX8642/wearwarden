@@ -27,7 +27,6 @@ use windows_service::{
 use windows_sys::Win32::{Foundation::SYSTEMTIME, System::SystemInformation::GetLocalTime};
 
 const SERVICE: &str = "WearWarden";
-const INSPECT_FOR: Duration = Duration::from_secs(600);
 
 pub enum Message {
     Tick,
@@ -40,14 +39,17 @@ pub enum Message {
 struct Options {
     data: PathBuf,
     tick: Duration,
+    inspect: Duration,
     user_sid: Option<String>,
 }
 
 fn options(args: &[String]) -> Options {
     let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1));
+    let seconds = |flag, default| Duration::from_secs(value(flag).and_then(|v| v.parse().ok()).unwrap_or(default));
     Options {
         data: value("--data").map_or_else(config::data_dir, PathBuf::from),
-        tick: Duration::from_secs(value("--tick").and_then(|v| v.parse().ok()).unwrap_or(60)),
+        tick: seconds("--tick", 60),
+        inspect: seconds("--inspect-seconds", 600),
         user_sid: value("--user-sid").cloned(),
     }
 }
@@ -144,7 +146,8 @@ fn engine_loop(
 
     let (jobs, queue) = mpsc::channel::<Inspect>();
     let results = tx.clone();
-    let limit = INSPECT_FOR.min(period * 10);
+    let limit = options.inspect;
+    trace::stop_stale();
     thread::spawn(move || {
         for job in queue {
             let events = trace::inspect(&job.pids, limit).unwrap_or_else(|e| {
@@ -200,6 +203,8 @@ fn engine_loop(
         }
     }
     engine.save();
+    // A trace may be mid-way; do not leave its session behind.
+    trace::stop_stale();
     Ok(())
 }
 
