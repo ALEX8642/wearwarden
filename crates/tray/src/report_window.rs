@@ -1,13 +1,14 @@
 //! "Report a problem": one optional box and one button.
 use crate::{dialog, send};
 use std::{cell::Cell, mem, ptr};
+use wearwarden_core::present::preview_text;
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
     Graphics::Gdi::{CreateFontIndirectW, DeleteObject, COLOR_BTNFACE},
     System::LibraryLoader::GetModuleHandleW,
     UI::{
         HiDpi::{GetDpiForSystem, SystemParametersInfoForDpi},
-        Input::KeyboardAndMouse::SetFocus,
+        Input::KeyboardAndMouse::{EnableWindow, SetFocus},
         WindowsAndMessaging::*,
     },
 };
@@ -150,7 +151,7 @@ pub fn show() {
             }
             match PRESSED.replace(0) {
                 0 => {}
-                PREVIEW => dialog::info(&String::from_utf8_lossy(&send::manual(&text()))),
+                PREVIEW => preview(window, font as usize, &preview_text(&send::manual(&text()))),
                 SEND => {
                     let body = send::manual(&text());
                     DestroyWindow(window);
@@ -164,6 +165,65 @@ pub fn show() {
             }
         }
         DeleteObject(font);
+    }
+}
+
+/// What would be sent, in a scrolling window in front of the report window, until closed.
+unsafe fn preview(owner: HWND, font: usize, text: &str) {
+    unsafe {
+        let instance = GetModuleHandleW(ptr::null());
+        let at = |v: i32| v * GetDpiForSystem() as i32 / 96;
+        let (width, height) = (at(520), at(420));
+        // The class is the report window's, so closing and Escape arrive the same way.
+        let window = CreateWindowExW(
+            WS_EX_DLGMODALFRAME | WS_EX_TOPMOST,
+            wide("WearWardenReport").as_ptr(),
+            wide("What's sent").as_ptr(),
+            WS_CAPTION | WS_SYSMENU,
+            (GetSystemMetrics(SM_CXSCREEN) - width) / 2,
+            (GetSystemMetrics(SM_CYSCREEN) - height) / 2,
+            width,
+            height,
+            owner,
+            ptr::null_mut(),
+            instance,
+            ptr::null(),
+        );
+        if window.is_null() {
+            return;
+        }
+        let mut inside = mem::zeroed();
+        GetClientRect(window, &mut inside);
+        let edit = CreateWindowExW(
+            0,
+            wide("EDIT").as_ptr(),
+            wide(&text.replace('\n', "\r\n")).as_ptr(),
+            WS_CHILD | WS_VISIBLE | WS_VSCROLL | (ES_MULTILINE | ES_READONLY) as u32,
+            0,
+            0,
+            inside.right,
+            inside.bottom,
+            window,
+            ptr::null_mut(),
+            instance,
+            ptr::null(),
+        );
+        SendMessageW(edit, WM_SETFONT, font, 1);
+        EnableWindow(owner, 0);
+        PRESSED.set(0);
+        ShowWindow(window, SW_SHOW);
+        SetFocus(edit);
+        let mut message: MSG = mem::zeroed();
+        while PRESSED.get() != IDCANCEL as usize && GetMessageW(&mut message, ptr::null_mut(), 0, 0) > 0 {
+            if IsDialogMessageW(window, &message) == 0 {
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+        PRESSED.set(0);
+        // Enabled first, or Windows hands the focus to some other program.
+        EnableWindow(owner, 1);
+        DestroyWindow(window);
     }
 }
 

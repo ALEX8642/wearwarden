@@ -83,9 +83,93 @@ pub fn status_text(service: Option<&Status>, tray_errors: &[Entry]) -> String {
     text
 }
 
+/// A report as a person reads it. Every field is shown, including any this does not know.
+pub fn preview_text(body: &[u8]) -> String {
+    let Ok(serde_json::Value::Object(mut report)) = serde_json::from_slice(body) else {
+        return "The report could not be read.".into();
+    };
+    let text = |v: &serde_json::Value| v.as_str().map_or_else(|| v.to_string(), str::to_string);
+    let fault = |e: &serde_json::Value| {
+        let os = match &e["os_error"] {
+            serde_json::Value::Null => String::new(),
+            n => format!(" (error {n})"),
+        };
+        let (part, code, at) = (text(&e["part"]), text(&e["code"]), text(&e["location"]));
+        format!("  {part}: {code} at {at}{os}, {} times", e["count"])
+    };
+    let mut out = Vec::new();
+    let kind = report.remove("kind").map(|k| text(&k));
+    for (key, label) in [("version", "App version"), ("windows_build", "Windows build")] {
+        if let Some(v) = report.remove(key) {
+            out.push(format!("{label}: {}", text(&v)));
+        }
+    }
+    if kind.as_deref() == Some("auto") {
+        out.push(fault(&serde_json::Value::Object(report.clone())));
+        return out.join("\n");
+    }
+    if let Some(v) = report.remove("description") {
+        let words = text(&v).replace('\r', "").replace('\n', "\n  ");
+        out.push(format!("\nWhat you wrote:\n  {words}"));
+    }
+    if let Some(serde_json::Value::Array(parts)) = report.remove("parts") {
+        out.push("\nParts:".into());
+        for p in parts {
+            let state = if p["ok"] == true { "working" } else { "not working" };
+            out.push(format!("  {}: {state}", text(&p["name"])));
+        }
+    }
+    if let Some(serde_json::Value::Array(errors)) = report.remove("errors") {
+        out.push("\nRecent errors:".into());
+        if errors.is_empty() {
+            out.push("  none".into());
+        }
+        out.extend(errors.iter().map(fault));
+    }
+    if let Some(v) = report.remove("debug_log").filter(|v| !v.is_null()) {
+        out.push(format!("\nDebug log:\n{}", text(&v).trim_end()));
+    }
+    for (key, v) in report {
+        out.push(format!("{key}: {}", text(&v)));
+    }
+    out.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_preview_reads_as_text_and_leaves_nothing_out() {
+        use crate::{diag::Code, report};
+        let fault = report::Fault {
+            part: report::Part::Tray,
+            code: Code::Notify,
+            location: "crates/tray/src/app.rs:9".into(),
+            os_error: Some(1460),
+            count: 7,
+        };
+        let parts = vec![crate::report::Working {
+            name: "pipe".into(),
+            ok: false,
+        }];
+        let log = Some("1700000000 inspecting 1\n".to_string());
+        let manual = report::manual("0.1.2", 26300, "it broke\nbadly", parts, vec![fault.clone()], log);
+        let text = preview_text(&serde_json::to_vec(&manual).unwrap());
+        for expected in [
+            "App version: 0.1.2",
+            "Windows build: 26300",
+            "it broke\n  badly",
+            "pipe: not working",
+            "tray: notify at crates/tray/src/app.rs:9 (error 1460), 7 times",
+            "1700000000 inspecting 1",
+        ] {
+            assert!(text.contains(expected), "{expected} missing from {text}");
+        }
+        assert!(!text.contains('{') && !text.contains('"'));
+        let auto = report::auto("0.1.2", 26300, fault);
+        assert!(preview_text(&serde_json::to_vec(&auto).unwrap()).contains("tray: notify"));
+    }
 
     #[test]
     fn the_status_text_says_what_is_broken() {

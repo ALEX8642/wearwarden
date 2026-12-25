@@ -51,7 +51,7 @@ function manualBody(r) {
     about(r), '',
     'What went wrong:', '', quote(r.description || '(nothing written)'), '',
     'Parts:', ...r.parts.map((p) => `- ${p.name}: ${p.ok ? 'working' : 'not working'}`), '',
-    'Errors:', ...r.errors.map(line),
+    'Errors:', ...(r.errors.length ? r.errors.map(line) : ['- none']),
     ...(r.debug_log ? ['', 'Debug log:', '', quote(r.debug_log)] : []),
   ].join('\n');
 }
