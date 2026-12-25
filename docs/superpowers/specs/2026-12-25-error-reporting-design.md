@@ -57,6 +57,8 @@ A Cloudflare Worker on its `workers.dev` address.
 - Automatic reports: triaged and, when the cause is in our code, given a draft pull request.
 - Manual reports contain free text: no AI runs on them until the owner adds a label. The relay's
   token makes the owner the issue author, so the workflow must check the label, not the author.
+- Draft fixes pass the same tests and security scans as any change, and must be opened in a way
+  that triggers them. The agent cannot edit workflow files.
 - The agent cannot merge or release. `main` requires the owner's review. The signing key is never in CI.
 
 ## Approaches

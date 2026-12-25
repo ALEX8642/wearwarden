@@ -29,6 +29,8 @@ sensitivity levels.
 - [ ] Repeat the secret and personal-detail scan over the whole history.
 - [ ] Generate the update signing key on the owner's machine; keep it offline with a backup.
 - [ ] Make the repository public; turn on private vulnerability reporting and branch protection.
+- [ ] Turn on CodeQL (Rust and Actions) and secret scanning with push protection; require the CI
+      checks on `main`.
 - [ ] Test uninstall, and upgrade over an older version.
 
 ## 7. Beta
