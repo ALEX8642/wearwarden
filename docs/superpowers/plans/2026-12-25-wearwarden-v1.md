@@ -97,9 +97,9 @@ const GB: u64 = 1_000_000_000;
 #[test] fn excluded_app_has_no_volume_alert() { assert_eq!(judge(80 * GB, &[], None, true), None); }
 ```
 
-- [ ] **Step 2:** `cargo test -p core` fails to compile.
+- [ ] **Step 2:** `cargo test -p wearwarden-core` fails to compile.
 - [ ] **Step 3:** Implement. Accumulator tracks by `(pid, started)`; use saturating subtraction.
-- [ ] **Step 4:** `cargo test -p core` passes. **Step 5:** Commit.
+- [ ] **Step 4:** `cargo test -p wearwarden-core` passes. **Step 5:** Commit.
 
 ### Task 3: Rewrite detection
 
@@ -211,7 +211,7 @@ Engine, each minute: sample, accumulate, `judge`, skip muted, inspect suspects (
 
 Pipe: only the installing user and admins; messages capped at 6 MB. `SetIndex` goes through `parse_index`, and a failure keeps the previous index.
 
-- [ ] **Step 1: Failing tests** against `engine` with fake sampler and tracer: `first_run_inspects_heaviest`, `suspect_inspected_once_per_day`, `excluded_app_alerts_only_on_rewrites`, `bad_index_keeps_previous`, `muted_app_is_silent`, `quiet_day_saves_nothing_between_events` (1,000 ticks within one day, no alert: the fake store sees no write), `shutdown_sleep_day_change_and_alert_each_save`; plus `cargo tree -p service` lists no `ureq`, `reqwest` or `hyper`.
+- [ ] **Step 1: Failing tests** against `engine` with fake sampler and tracer: `first_run_inspects_heaviest`, `suspect_inspected_once_per_day`, `excluded_app_alerts_only_on_rewrites`, `bad_index_keeps_previous`, `muted_app_is_silent`, `quiet_day_saves_nothing_between_events` (1,000 ticks within one day, no alert: the fake store sees no write), `shutdown_sleep_day_change_and_alert_each_save`; plus `cargo tree -p wearwarden-service` lists no `ureq`, `reqwest` or `hyper`.
 - [ ] **Step 2:** Fail. **Step 3:** Implement. **Step 4:** Pass; check another local user cannot open the pipe. **Step 5:** Commit.
 
 ### Task 10: Tray app
@@ -237,7 +237,7 @@ Alert shows app, amount, normal, files, with Details / Expected / Snooze (7 days
 
 **Files:** `LICENSE` (MIT), `index/LICENSE` (CC0), `README.md`, `.github/workflows/ci.yml`, `rustfmt.toml`, `deny.toml`.
 
-- [ ] CI on every push: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test -p core`, dependency audit (`cargo deny check`), all on Linux. Windows build and tests only on pull requests and `main`.
+- [ ] CI on every push: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test -p wearwarden-core`, dependency audit (`cargo deny check`), all on Linux. Windows build and tests only on pull requests and `main`.
 - [ ] Run the same commands locally before committing.
 
 ### Task 13: Sensitivity, "Expected" re-alert, top-writers window, icon
