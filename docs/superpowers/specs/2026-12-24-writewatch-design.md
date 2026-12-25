@@ -1,6 +1,6 @@
 # writewatch (working name): design
 
-Status: DRAFT, awaiting approval (2026-12-24)
+Status: APPROVED (2026-12-25)
 
 ## Why
 Apps can waste SSD life and CPU silently, e.g. reports of the NVIDIA App overlay repeatedly
@@ -31,6 +31,13 @@ Cries wolf; becomes a resource hog; reveals what a user has installed.
 3. **Inspect:** trace that app's file writes for up to 10 minutes. Flag rewriting when bytes
    written to a file exceed 20x its size. Writes to a temp file renamed over a target count
    against the target.
+- **First run:** after install, inspect the heaviest writers once, so a bug already present is
+  not simply learned as normal.
+- **Default exclusions:** game launchers (Steam, Epic, GOG, Ubisoft Connect, EA app and the
+  like) do not raise volume alerts. Matched by code-signing publisher and program, never by
+  name alone; the user can edit the list. Rewrite detection still applies to them
+  (builder note: it needs an occasional inspection even without a volume alert). Games and
+  other programs a launcher starts are not excluded.
 4. **Alert:** tray notification with app, amount, normal, files; Details / Expected / Snooze.
    The drive's own total-writes counter is shown for context. Traced writes are not the same
    as physical SSD writes (caching), and the UI must not claim they are.
@@ -68,6 +75,8 @@ coarse buckets), generalised write locations, rewrite ratio bucket.
 - Signed releases; no self-updating of the elevated service in v1.
 
 ## Constraints and testing
+**First step:** a throwaway test on a real Windows PC (with the owner's OK) that tracing
+catches repeated rewrites, and measures its load. The rest of the build depends on it.
 Windows 10/11. Signature, rule and path-scrubbing logic is platform-independent and unit
 tested, including tests that fail if a user name or file name survives scrubbing.
 Sampling and tracing need testing on a real Windows PC with admin rights.
