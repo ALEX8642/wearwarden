@@ -7,6 +7,7 @@ pub const SHARE_WARNING: &str = "Submitting on GitHub is public and linked to yo
 
 pub fn size(bytes: u64) -> String {
     let (unit, scale) = match bytes {
+        1_000_000_000_000.. => ("TB", 1e12),
         1_000_000_000.. => ("GB", 1e9),
         1_000_000.. => ("MB", 1e6),
         1_000.. => ("KB", 1e3),
@@ -64,6 +65,7 @@ mod tests {
             typical: Some(200_000_000),
             reason: Some(Reason::AboveOwnNormal),
             rewrites,
+            drive_total: None,
         }
     }
     fn rewrite() -> Rewrite {
@@ -110,5 +112,9 @@ mod tests {
             (size(999), size(1_500_000), size(2_000_000_000)),
             ("999 B".into(), "1.5 MB".into(), "2 GB".into())
         );
+    }
+    #[test]
+    fn large_totals_are_in_terabytes() {
+        assert_eq!(size(7_300_000_000_000), "7.3 TB");
     }
 }

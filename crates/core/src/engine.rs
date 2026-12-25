@@ -31,6 +31,9 @@ pub struct Alert {
     pub typical: Option<u64>,
     pub reason: Option<Reason>,
     pub rewrites: Vec<Rewrite>,
+    /// What the system drive says it has written in its life, if it can be read.
+    #[serde(default)]
+    pub drive_total: Option<u64>,
 }
 
 /// A request to trace these processes' file writes.
@@ -43,6 +46,8 @@ pub struct Inspect {
 pub struct Engine {
     store: Store,
     exclusions: Exclusions,
+    defaults: Vec<AppKey>,
+    drive_total: Option<u64>,
     index: Index,
     sensitivity: Sensitivity,
     accumulator: Accumulator,
@@ -67,6 +72,8 @@ impl Engine {
         let first_run_done = store.has_flag(FIRST_RUN_DONE).unwrap_or(false);
         Self {
             store,
+            defaults: exclusions.0.clone(),
+            drive_total: None,
             exclusions,
             index: Index::default(),
             sensitivity: Sensitivity::default(),
@@ -94,6 +101,10 @@ impl Engine {
     /// Start alert numbers somewhere new, so a restart does not reuse them.
     pub fn start_ids_at(&mut self, id: u64) {
         self.next_id = id;
+    }
+
+    pub fn set_drive_total(&mut self, bytes: Option<u64>) {
+        self.drive_total = bytes;
     }
 
     pub fn set_profile(&mut self, profile: Option<String>) {
@@ -185,6 +196,7 @@ impl Engine {
         let id = self.next_id;
         self.next_id += 1;
         let typical = percentile(&history, 50).filter(|_| history.len() >= TYPICAL_AFTER);
+        let drive_total = self.drive_total;
         self.alerts.push(Alert {
             id,
             app: app.clone(),
@@ -192,6 +204,7 @@ impl Engine {
             typical,
             reason,
             rewrites,
+            drive_total,
         });
         if self.alerts.len() > MAX_ALERTS {
             self.alerts.remove(0);
@@ -251,6 +264,13 @@ impl Engine {
                 }
                 Err(e) => Response::Error(format!("{e:?}")),
             },
+            Request::GetExclusions => Response::Apps(self.exclusions.0.clone()),
+            // Each call states the user's whole set of changes to the defaults.
+            Request::SetExclusions { add, remove } => {
+                let kept = self.defaults.iter().filter(|a| !remove.contains(a));
+                self.exclusions = Exclusions(kept.chain(&add).cloned().collect());
+                Response::Ok
+            }
             Request::GetTop => Response::Top(self.top(day.saturating_sub(6))),
             Request::Update { .. } | Request::SilentUpdates => {
                 Response::Error("handled by the service".into())
@@ -634,5 +654,49 @@ mod tests {
             alerts(&mut e)[0].rewrites[0].path,
             r"C:\Users\(another user)\x.db"
         );
+    }
+    #[test]
+    fn a_user_can_exclude_a_program_and_take_back_a_default() {
+        let mut e = Engine::new(
+            Store::open(std::path::Path::new(":memory:")).unwrap(),
+            Exclusions(vec![app("steam.exe")]),
+        );
+        let change = Request::SetExclusions {
+            add: vec![app("a.exe")],
+            remove: vec![app("steam.exe")],
+        };
+        assert_eq!(e.handle(change, 10), Response::Ok);
+        let Response::Apps(now) = e.handle(Request::GetExclusions, 10) else {
+            panic!()
+        };
+        assert_eq!(now, vec![app("a.exe")]);
+        assert!(spike(&mut e, 80 * GB).is_empty());
+    }
+    #[test]
+    fn exclusion_changes_are_not_cumulative() {
+        let mut e = engine();
+        e.handle(
+            Request::SetExclusions {
+                add: vec![app("a.exe")],
+                remove: vec![],
+            },
+            10,
+        );
+        e.handle(
+            Request::SetExclusions {
+                add: vec![],
+                remove: vec![],
+            },
+            10,
+        );
+        assert!(!spike(&mut e, 80 * GB).is_empty());
+    }
+    #[test]
+    fn alerts_carry_the_drive_total() {
+        let mut e = engine();
+        e.set_drive_total(Some(7_000 * GB));
+        spike(&mut e, 60 * GB);
+        e.inspected(&app("a.exe"), vec![]);
+        assert_eq!(alerts(&mut e)[0].drive_total, Some(7_000 * GB));
     }
 }

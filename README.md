@@ -23,6 +23,7 @@ program's file writes for up to 10 minutes to see which files.
 - Writes made only through memory mapping are not seen by the trace.
 - A burst shorter than a minute or two may be noticed but not traced to files.
 - Unsigned programs cannot be shared or excluded.
+- The drive's lifetime write counter is read from NVMe system drives only.
 
 - Design: `docs/superpowers/specs/`
 - Plan: `docs/superpowers/plans/`

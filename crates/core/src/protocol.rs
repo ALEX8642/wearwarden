@@ -14,6 +14,11 @@ pub enum Request {
     DeleteHistory,
     SetIndex(String),
     GetTop,
+    GetExclusions,
+    SetExclusions {
+        add: Vec<AppKey>,
+        remove: Vec<AppKey>,
+    },
     SetSensitivity(Sensitivity),
     /// Whether the admin chose silent updates, asked before downloading anything.
     SilentUpdates,
@@ -30,6 +35,7 @@ pub enum Response {
     Alerts(Vec<Alert>),
     Text(Option<String>),
     Flag(bool),
+    Apps(Vec<AppKey>),
     Top(Vec<(AppKey, u64)>),
     Ok,
     Error(String),

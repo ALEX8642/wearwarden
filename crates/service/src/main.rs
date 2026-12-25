@@ -5,6 +5,8 @@ mod config;
 #[cfg(windows)]
 mod defaults;
 #[cfg(windows)]
+mod drive_win;
+#[cfg(windows)]
 mod handles;
 #[cfg(windows)]
 mod pipe;

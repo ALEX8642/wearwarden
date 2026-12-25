@@ -114,6 +114,7 @@ pub fn run(shared: Arc<Mutex<settings::Settings>>, notify: impl Fn(&str)) {
             let _ = client::ask(&Request::SetIndex(text));
         }
         let _ = client::ask(&Request::SetSensitivity(choices.sensitivity));
+        let _ = client::ask(&choices.exclusions());
         std::thread::sleep(Duration::from_secs(600));
     }
 }

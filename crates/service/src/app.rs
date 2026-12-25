@@ -1,6 +1,6 @@
 //! Wires the engine to Windows: one thread owns the engine and hears from a timer, the pipe,
 //! the tracer and the service manager.
-use crate::{config, defaults, pipe, sample_win, secure, signer, trace};
+use crate::{config, defaults, drive_win, pipe, sample_win, secure, signer, trace};
 use std::{
     collections::HashMap,
     ffi::OsString,
@@ -215,7 +215,11 @@ fn engine_loop(
             Message::Tick => {
                 let found = sample_win::sample(&mut |p| publishers.of(p));
                 let (samples, paths): (Vec<_>, Vec<_>) = found.into_iter().unzip();
-                for job in engine.tick(today(), &samples) {
+                let jobs_now = engine.tick(today(), &samples);
+                if !jobs_now.is_empty() {
+                    engine.set_drive_total(drive_win::system_drive_written());
+                }
+                for job in jobs_now {
                     println!("inspecting {}", job.app.program);
                     let at = samples.iter().position(|s| s.app == job.app);
                     if let Some(at) = at.filter(|_| engine.needs_version(&job.app)) {

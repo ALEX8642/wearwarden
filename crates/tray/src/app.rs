@@ -16,6 +16,7 @@ use wearwarden_core::{
     present::size,
     protocol::{Request, Response},
     rules::Sensitivity,
+    sample::AppKey,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetMessageW, SetTimer, TranslateMessage, MSG,
@@ -46,6 +47,25 @@ fn alerts() -> Vec<Alert> {
     match ask(Request::GetAlerts) {
         Some(Response::Alerts(a)) => a,
         _ => Vec::new(),
+    }
+}
+
+/// Add any newly excluded program to the submenu; unchecking one takes it off the list.
+fn list_excluded(menu: &Submenu, items: &mut Vec<(AppKey, CheckMenuItem)>) {
+    let Some(Response::Apps(apps)) = ask(Request::GetExclusions) else {
+        return;
+    };
+    for (app, item) in items.iter() {
+        item.set_checked(apps.contains(app));
+    }
+    for app in apps {
+        if items.iter().any(|(known, _)| *known == app) {
+            continue;
+        }
+        let item = CheckMenuItem::new(&app.program, true, true, None);
+        if menu.append(&item).is_ok() {
+            items.push((app, item));
+        }
     }
 }
 
@@ -83,6 +103,8 @@ pub fn run() {
         item.set_checked(*level == choices.sensitivity);
     }
     let sensitivity = Submenu::new("Sensitivity", true);
+    let excluded = Submenu::new("Excluded programs", true);
+    let mut excluded_items: Vec<(AppKey, CheckMenuItem)> = Vec::new();
     let download_list = CheckMenuItem::new("Download community list", true, choices.download_list, None);
     let check_updates = CheckMenuItem::new("Check for updates", true, choices.check_updates, None);
     let delete = MenuItem::new("Delete history\u{2026}", true, None);
@@ -97,6 +119,7 @@ pub fn run() {
                 &top,
                 &PredefinedMenuItem::separator(),
                 &sensitivity,
+                &excluded,
                 &download_list,
                 &check_updates,
                 &delete,
@@ -127,6 +150,7 @@ pub fn run() {
         if polled.is_none_or(|at| at.elapsed() >= POLL) {
             polled = Some(Instant::now());
             let found = alerts();
+            list_excluded(&excluded, &mut excluded_items);
             open_alerts.set_text(format!("Alerts ({})", found.len()));
             for alert in found {
                 if announced.insert(alert.id) {
@@ -144,7 +168,13 @@ pub fn run() {
                 dialog::info("No alerts.");
             }
             for alert in &found {
-                dialog::alert(alert, ask);
+                dialog::alert(alert, ask, || {
+                    if let Ok(mut s) = shared.lock() {
+                        s.set_excluded(&alert.app, true);
+                        settings::save(&s);
+                        ask(s.exclusions());
+                    }
+                });
             }
             polled = None;
         } else if id == top.id() {
@@ -157,6 +187,10 @@ pub fn run() {
             break;
         } else {
             let Ok(mut s) = shared.lock() else { continue };
+            if let Some((app, item)) = excluded_items.iter().find(|(_, item)| id == item.id()) {
+                s.set_excluded(app, item.is_checked());
+                ask(s.exclusions());
+            }
             if let Some((level, _)) = levels.iter().find(|(_, item)| id == item.id()) {
                 s.sensitivity = *level;
                 for (other, item) in &levels {
