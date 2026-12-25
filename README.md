@@ -27,6 +27,7 @@ program's file writes for up to 10 minutes to see which files.
 
 - Design: `docs/superpowers/specs/`
 - Plan: `docs/superpowers/plans/`
+- Roadmap: [ROADMAP.md](ROADMAP.md) · Contributing: [CONTRIBUTING.md](CONTRIBUTING.md) · Security: [SECURITY.md](SECURITY.md)
 
 ## Developing
 

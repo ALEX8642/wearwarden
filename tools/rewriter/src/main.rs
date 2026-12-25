@@ -1,4 +1,4 @@
-//! Throwaway: rewrites a 20 MB file via temp-and-rename, 150 times, 2 s apart.
+//! Test tool: rewrites a 20 MB file via temp-and-rename, 150 times, 2 s apart.
 use std::{env, fs, io::Write, path::PathBuf, thread, time::{Duration, Instant}};
 
 fn main() -> std::io::Result<()> {

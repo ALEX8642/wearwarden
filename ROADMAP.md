@@ -1,0 +1,54 @@
+# Roadmap
+
+Each phase ends when its "done when" is true.
+
+## 1. v1 build (done)
+Plan: `docs/superpowers/plans/`. Design: `docs/superpowers/specs/`.
+
+## 2. Soak (now)
+48 hours on one laptop.
+Done when: the service stayed up, its own CPU and writes are negligible, every alert is explained,
+and the tray menu and dialogs have been checked by eye.
+
+## 3. Exhaustive review
+Standards and design, a security pass on everything that runs as SYSTEM, and the known issues below.
+Done when: every finding is fixed or listed here with a reason.
+
+## 4. Other PCs
+Install on different hardware and compare what each records. Nothing uploads, so compare by
+exporting from each PC.
+Done when: thresholds hold on a gaming desktop and a laptop.
+
+## 5. Tune
+"Expected" re-alert factor (3x), false alarms from downloads and database-style rewriting,
+sensitivity levels.
+
+## 6. Go public
+- [ ] Merge to `main` through a pull request (first run of the Windows CI job).
+- [ ] Decide which email address the commit history shows; rewrite before publishing if needed.
+- [ ] Repeat the secret and personal-detail scan over the whole history.
+- [ ] Generate the update signing key on the owner's machine; keep it offline with a backup.
+- [ ] Make the repository public; turn on private vulnerability reporting and branch protection.
+- [ ] Test uninstall, and upgrade over an older version.
+
+## 7. Beta
+A tagged release with the installer and its `.sig`. No paid code-signing certificate, so Windows
+will warn about an unknown publisher; say so in the README.
+
+## Before beta
+- A log file for the service (errors currently go nowhere when it runs as a service).
+- Version shown in the tray menu and in the .exe file properties.
+- A release workflow that builds the installer; signing stays manual.
+- A screenshot in the README.
+
+## Known issues
+- The pipe is not retried if its name is taken, and the tray does not verify the server.
+- The pipe has no read timeout.
+- A queued trace can hold a reused process ID.
+- Looking up an open file's name could hang an inspection.
+- The tray stays closed after a silent update.
+- A community list near 5 MB can exceed the 6 MB pipe message limit.
+- A badly wrong system clock can erase all history.
+- Excluded launchers are inspected again after each reboot.
+- Other accounts' program names (not paths) appear in "Top writers".
+- Access to the pipe by a second local user is untested.
