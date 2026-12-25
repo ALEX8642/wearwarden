@@ -17,7 +17,7 @@ pub enum FileEvent {
 }
 
 /// A file that was written many times over.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Rewrite {
     pub path: String,
     pub written: u64,

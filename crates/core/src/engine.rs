@@ -1,0 +1,548 @@
+//! Every decision the service makes. It does no I/O of its own beyond the store, and it saves
+//! only on first install, day change, a new alert, a user action, and when told to.
+use crate::{
+    index::{parse_index, Exclusions, Index},
+    paths::known_folders,
+    protocol::{Request, Response},
+    rewrite::{find_rewrites, FileEvent, Rewrite},
+    rules::{judge, Reason, Sensitivity},
+    sample::{Accumulator, AppKey, ProcSample},
+    scrub::{scrub_path, share_text, Signature},
+    store::Store,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+
+/// One-minute ticks before the first-install look at the heaviest writers.
+pub const FIRST_RUN_TICKS: u32 = 60;
+const HEAVIEST: usize = 5;
+const EXCLUDED_EVERY_DAYS: u32 = 7;
+const MAX_ALERTS: usize = 50;
+const FIRST_RUN_DONE: &str = "first_run_done";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Alert {
+    pub id: u64,
+    pub app: AppKey,
+    pub today: u64,
+    pub typical: Option<u64>,
+    pub reason: Option<Reason>,
+    pub rewrites: Vec<Rewrite>,
+}
+
+/// A request to trace these processes' file writes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Inspect {
+    pub app: AppKey,
+    pub pids: Vec<u32>,
+}
+
+pub struct Engine {
+    store: Store,
+    exclusions: Exclusions,
+    index: Index,
+    sensitivity: Sensitivity,
+    accumulator: Accumulator,
+    primed: bool,
+    day: u32,
+    unsaved: HashMap<AppKey, u64>,
+    pids: HashMap<AppKey, Vec<u32>>,
+    inspected_today: HashSet<AppKey>,
+    excluded_looked: HashMap<AppKey, u32>,
+    ticks: u32,
+    first_run_done: bool,
+    alerts: Vec<Alert>,
+    next_id: u64,
+    versions: HashMap<AppKey, String>,
+    saves: u64,
+}
+
+impl Engine {
+    pub fn new(store: Store, exclusions: Exclusions) -> Self {
+        let first_run_done = store.has_flag(FIRST_RUN_DONE).unwrap_or(false);
+        Self {
+            store,
+            exclusions,
+            index: Index::default(),
+            sensitivity: Sensitivity::default(),
+            accumulator: Accumulator::default(),
+            primed: false,
+            day: 0,
+            unsaved: HashMap::new(),
+            pids: HashMap::new(),
+            inspected_today: HashSet::new(),
+            excluded_looked: HashMap::new(),
+            ticks: 0,
+            first_run_done,
+            alerts: Vec::new(),
+            next_id: 1,
+            versions: HashMap::new(),
+            saves: 0,
+        }
+    }
+
+    pub fn saves(&self) -> u64 {
+        self.saves
+    }
+
+    pub fn set_version(&mut self, app: AppKey, version: String) {
+        self.versions.insert(app, version);
+    }
+
+    /// Call about once a minute. Returns the apps to trace now.
+    pub fn tick(&mut self, day: u32, samples: &[ProcSample]) -> Vec<Inspect> {
+        if day != self.day {
+            if self.primed {
+                self.save();
+                let _ = self.store.prune(day);
+                self.inspected_today.clear();
+            }
+            self.day = day;
+        }
+        self.pids.clear();
+        for s in samples {
+            self.pids.entry(s.app.clone()).or_default().push(s.pid);
+        }
+        let new = self.accumulator.add(samples);
+        if !self.primed {
+            self.primed = true;
+            return Vec::new();
+        }
+        for (app, bytes) in new.iter().filter(|(_, b)| **b > 0) {
+            *self.unsaved.entry(app.clone()).or_default() += bytes;
+        }
+        self.ticks = self.ticks.saturating_add(1);
+
+        let mut wanted: Vec<AppKey> = new
+            .keys()
+            .filter(|app| self.reason(app).is_some())
+            .cloned()
+            .collect();
+        wanted.sort_by(|a, b| a.program.cmp(&b.program));
+        if !self.first_run_done && self.ticks >= FIRST_RUN_TICKS {
+            self.first_run_done = true;
+            wanted.extend(self.heaviest());
+        }
+        if self.ticks >= FIRST_RUN_TICKS {
+            for app in self.heaviest() {
+                let due = self
+                    .excluded_looked
+                    .get(&app)
+                    .is_none_or(|d| day >= d + EXCLUDED_EVERY_DAYS);
+                if due && self.exclusions.contains(&app) {
+                    self.excluded_looked.insert(app.clone(), day);
+                    wanted.push(app);
+                }
+            }
+        }
+        wanted
+            .into_iter()
+            .filter_map(|app| {
+                let pids = self.pids.get(&app)?.clone();
+                self.inspected_today
+                    .insert(app.clone())
+                    .then_some(Inspect { app, pids })
+            })
+            .collect()
+    }
+
+    /// The result of a trace. An empty list means it saw nothing or could not run.
+    pub fn inspected(&mut self, app: &AppKey, events: Vec<FileEvent>) {
+        let rewrites = find_rewrites(&events);
+        let reason = self.reason(app);
+        if reason.is_none() && rewrites.is_empty() {
+            return;
+        }
+        let today = self.today(app);
+        if self
+            .store
+            .is_muted(app, self.day, today, !rewrites.is_empty())
+            .unwrap_or(false)
+        {
+            return;
+        }
+        let history = self.store.history(app, self.day).unwrap_or_default();
+        self.alerts.retain(|a| &a.app != app);
+        let id = self.next_id;
+        self.next_id += 1;
+        let typical = percentile(&history, 50);
+        self.alerts.push(Alert {
+            id,
+            app: app.clone(),
+            today,
+            typical,
+            reason,
+            rewrites,
+        });
+        if self.alerts.len() > MAX_ALERTS {
+            self.alerts.remove(0);
+        }
+        self.save();
+    }
+
+    pub fn save(&mut self) {
+        if self.store.mark_running(self.day).is_err() {
+            return;
+        }
+        let day = self.day;
+        let store = &self.store;
+        // Anything that fails to save stays in memory for next time.
+        self.unsaved
+            .retain(|app, bytes| store.add_day(app, day, *bytes).is_err());
+        if self.first_run_done {
+            let _ = self.store.set_flag(FIRST_RUN_DONE);
+        }
+        self.saves += 1;
+    }
+
+    pub fn handle(&mut self, request: Request, day: u32) -> Response {
+        match request {
+            Request::GetAlerts => Response::Alerts(self.alerts.clone()),
+            Request::Expected(id) => self.answer(id, |store, a| {
+                store.set_expected(&a.app, a.today, !a.rewrites.is_empty())
+            }),
+            Request::Snooze(id) => self.answer(id, |store, a| store.snooze(&a.app, day + 7)),
+            Request::ShareText(id) => Response::Text(self.share(id)),
+            Request::DeleteHistory => {
+                self.unsaved.clear();
+                self.alerts.clear();
+                match self.store.delete_all() {
+                    Ok(()) => Response::Ok,
+                    Err(e) => Response::Error(e.to_string()),
+                }
+            }
+            Request::SetIndex(text) => match parse_index(text.as_bytes()) {
+                Ok(index) => {
+                    self.index = index;
+                    Response::Ok
+                }
+                Err(e) => Response::Error(format!("{e:?}")),
+            },
+            Request::GetTop => Response::Top(self.top(day.saturating_sub(6))),
+            Request::SetSensitivity(s) => {
+                self.sensitivity = s;
+                Response::Ok
+            }
+        }
+    }
+
+    fn answer(&mut self, id: u64, act: impl FnOnce(&Store, &Alert) -> rusqlite::Result<()>) -> Response {
+        let Some(at) = self.alerts.iter().position(|a| a.id == id) else {
+            return Response::Error("no such alert".into());
+        };
+        let alert = self.alerts.remove(at);
+        match act(&self.store, &alert) {
+            Ok(()) => {
+                self.save();
+                Response::Ok
+            }
+            Err(e) => Response::Error(e.to_string()),
+        }
+    }
+
+    fn today(&self, app: &AppKey) -> u64 {
+        let saved = self.store.day_total(app, self.day).unwrap_or(0);
+        saved.saturating_add(self.unsaved.get(app).copied().unwrap_or(0))
+    }
+
+    fn reason(&self, app: &AppKey) -> Option<Reason> {
+        let history = self.store.history(app, self.day).unwrap_or_default();
+        let community = self.index.community(app);
+        let excluded = self.exclusions.contains(app);
+        judge(
+            self.today(app),
+            &history,
+            community.as_ref(),
+            excluded,
+            self.sensitivity,
+        )
+    }
+
+    fn top(&self, since: u32) -> Vec<(AppKey, u64)> {
+        let mut totals: HashMap<AppKey, u64> = self
+            .store
+            .totals_since(since)
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        for (app, bytes) in &self.unsaved {
+            *totals.entry(app.clone()).or_default() += bytes;
+        }
+        let mut top: Vec<_> = totals.into_iter().collect();
+        top.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.program.cmp(&b.0.program)));
+        top.truncate(15);
+        top
+    }
+
+    fn heaviest(&self) -> Vec<AppKey> {
+        self.top(self.day)
+            .into_iter()
+            .take(HEAVIEST)
+            .map(|(app, _)| app)
+            .collect()
+    }
+
+    fn share(&self, id: u64) -> Option<String> {
+        let alert = self.alerts.iter().find(|a| a.id == id)?;
+        let publisher = alert.app.publisher.as_ref()?;
+        let stem = alert.app.program.trim_end_matches(".exe").to_string();
+        let allowed: Vec<String> = publisher
+            .split_whitespace()
+            .take(1)
+            .map(str::to_string)
+            .chain([stem])
+            .collect();
+        let mut days = self.store.history(&alert.app, self.day).unwrap_or_default();
+        days.push(alert.today);
+        let mut locations: Vec<String> = alert
+            .rewrites
+            .iter()
+            .map(|r| scrub_path(&r.path, &known_folders(&r.path), &allowed))
+            .collect();
+        locations.sort();
+        locations.dedup();
+        locations.truncate(10);
+        let ratio = alert
+            .rewrites
+            .iter()
+            .map(|r| r.written / r.size)
+            .max()
+            .unwrap_or(1);
+        share_text(
+            &alert.app,
+            Signature {
+                program: String::new(),
+                publisher: String::new(),
+                version: self.versions.get(&alert.app).cloned().unwrap_or_default(),
+                typical_day: percentile(&days, 50).unwrap_or(0),
+                busy_day: percentile(&days, 95).unwrap_or(0),
+                locations,
+                rewrite_ratio: u32::try_from(ratio).unwrap_or(u32::MAX),
+            },
+        )
+    }
+}
+
+fn percentile(days: &[u64], percent: usize) -> Option<u64> {
+    let mut sorted = days.to_vec();
+    sorted.sort_unstable();
+    let last = sorted.len().checked_sub(1)?;
+    Some(sorted[(last * percent).div_ceil(100).min(last)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        protocol::{Request, Response},
+        rewrite::FileEvent,
+        sample::{AppKey, ProcSample},
+        store::Store,
+    };
+
+    const GB: u64 = 1_000_000_000;
+
+    fn app(name: &str) -> AppKey {
+        AppKey {
+            publisher: Some("Acme".into()),
+            program: name.into(),
+        }
+    }
+    fn p(pid: u32, name: &str, written: u64) -> ProcSample {
+        ProcSample {
+            pid,
+            started: 1,
+            app: app(name),
+            written,
+        }
+    }
+    fn engine() -> Engine {
+        Engine::new(
+            Store::open(std::path::Path::new(":memory:")).unwrap(),
+            Exclusions::default(),
+        )
+    }
+    fn rewriting() -> Vec<FileEvent> {
+        vec![FileEvent::Write {
+            path: r"C:\ProgramData\Acme\x.json".into(),
+            bytes: GB,
+            end_offset: 1_000,
+        }]
+    }
+    fn alerts(e: &mut Engine) -> Vec<Alert> {
+        match e.handle(Request::GetAlerts, 10) {
+            Response::Alerts(a) => a,
+            other => panic!("{other:?}"),
+        }
+    }
+    /// Prime, then write `bytes` in one tick.
+    fn spike(e: &mut Engine, bytes: u64) -> Vec<Inspect> {
+        e.tick(10, &[p(1, "a.exe", 0)]);
+        e.tick(10, &[p(1, "a.exe", bytes)])
+    }
+
+    #[test]
+    fn what_was_written_before_start_is_not_counted() {
+        let mut e = engine();
+        assert!(e.tick(10, &[p(1, "a.exe", 900 * GB)]).is_empty());
+        assert!(e.tick(10, &[p(1, "a.exe", 900 * GB)]).is_empty());
+    }
+    #[test]
+    fn suspect_inspected_once_per_day() {
+        let mut e = engine();
+        let first = spike(&mut e, 60 * GB);
+        assert_eq!(
+            first,
+            vec![Inspect {
+                app: app("a.exe"),
+                pids: vec![1]
+            }]
+        );
+        assert!(e.tick(10, &[p(1, "a.exe", 70 * GB)]).is_empty());
+        assert!(!e.tick(11, &[p(1, "a.exe", 140 * GB)]).is_empty());
+    }
+    #[test]
+    fn inspection_raises_one_alert_with_what_it_found() {
+        let mut e = engine();
+        spike(&mut e, 60 * GB);
+        assert!(alerts(&mut e).is_empty());
+        e.inspected(&app("a.exe"), rewriting());
+        let a = alerts(&mut e);
+        assert_eq!((a.len(), a[0].today, a[0].rewrites.len()), (1, 60 * GB, 1));
+        assert_eq!(a[0].reason, Some(Reason::DailyCap));
+    }
+    #[test]
+    fn first_run_inspects_heaviest() {
+        let mut e = engine();
+        let names = ["a", "b", "c", "d", "e", "f"];
+        let at = |k: u64| -> Vec<ProcSample> {
+            names
+                .iter()
+                .enumerate()
+                .map(|(i, n)| p(i as u32, n, k * (i as u64 + 1) * 1_000_000))
+                .collect()
+        };
+        for tick in 0..FIRST_RUN_TICKS {
+            assert!(e.tick(10, &at(u64::from(tick))).is_empty());
+        }
+        let got: Vec<_> = e.tick(10, &at(100)).into_iter().map(|i| i.app.program).collect();
+        assert_eq!(got, ["f", "e", "d", "c", "b"]);
+    }
+    #[test]
+    fn a_quiet_app_without_rewrites_raises_nothing() {
+        let mut e = engine();
+        e.inspected(&app("a.exe"), vec![]);
+        assert!(alerts(&mut e).is_empty());
+    }
+    #[test]
+    fn excluded_app_alerts_only_on_rewrites() {
+        let mut e = Engine::new(
+            Store::open(std::path::Path::new(":memory:")).unwrap(),
+            Exclusions(vec![app("a.exe")]),
+        );
+        assert!(spike(&mut e, 80 * GB).is_empty());
+        e.inspected(&app("a.exe"), vec![]);
+        assert!(alerts(&mut e).is_empty());
+        e.inspected(&app("a.exe"), rewriting());
+        assert_eq!(alerts(&mut e)[0].reason, None);
+    }
+    #[test]
+    fn quiet_day_saves_nothing_between_events() {
+        let mut e = engine();
+        e.tick(10, &[p(1, "a.exe", 0)]);
+        let after_first_install = e.saves();
+        for k in 1..1000 {
+            e.tick(10, &[p(1, "a.exe", k * 1000)]);
+        }
+        assert_eq!(e.saves(), after_first_install);
+    }
+    #[test]
+    fn day_change_alert_user_action_and_shutdown_each_save() {
+        let mut e = engine();
+        spike(&mut e, 60 * GB);
+        let mut before = e.saves();
+        e.inspected(&app("a.exe"), vec![]);
+        assert!(e.saves() > before, "alert");
+        before = e.saves();
+        e.handle(Request::Snooze(1), 10);
+        assert!(e.saves() > before, "user action");
+        before = e.saves();
+        e.save();
+        assert!(e.saves() > before, "shutdown");
+        before = e.saves();
+        e.tick(11, &[p(1, "a.exe", 60 * GB)]);
+        assert!(e.saves() > before, "day change");
+    }
+    #[test]
+    fn totals_carry_across_a_restart() {
+        let dir = std::env::temp_dir().join(format!("ww-engine-{}", std::process::id()));
+        let _ = std::fs::remove_file(&dir);
+        let mut e = Engine::new(Store::open(&dir).unwrap(), Exclusions::default());
+        spike(&mut e, 30 * GB);
+        e.save();
+        drop(e);
+        let mut e = Engine::new(Store::open(&dir).unwrap(), Exclusions::default());
+        assert!(
+            !spike(&mut e, 30 * GB).is_empty(),
+            "30 + 30 GB passes the daily cap"
+        );
+        std::fs::remove_file(&dir).unwrap();
+    }
+    #[test]
+    fn expected_app_stays_quiet_until_rewriting_starts() {
+        let mut e = engine();
+        spike(&mut e, 60 * GB);
+        e.inspected(&app("a.exe"), vec![]);
+        let id = alerts(&mut e)[0].id;
+        e.handle(Request::Expected(id), 10);
+        e.tick(11, &[p(1, "a.exe", 120 * GB)]);
+        e.inspected(&app("a.exe"), vec![]);
+        assert!(alerts(&mut e).is_empty());
+        e.inspected(&app("a.exe"), rewriting());
+        assert_eq!(alerts(&mut e).len(), 1);
+    }
+    #[test]
+    fn bad_index_keeps_previous() {
+        let mut e = engine();
+        let good = r#"{"entries":[{"program":"a.exe","publisher":"Acme","version":"1","typical_day":1,
+            "busy_day":1000,"locations":[],"rewrite_ratio":1}]}"#;
+        assert_eq!(e.handle(Request::SetIndex(good.into()), 10), Response::Ok);
+        assert!(matches!(
+            e.handle(Request::SetIndex("nope".into()), 10),
+            Response::Error(_)
+        ));
+        assert!(!spike(&mut e, 2 * GB).is_empty(), "community entry still applies");
+    }
+    #[test]
+    fn share_text_has_no_private_parts() {
+        let mut e = engine();
+        spike(&mut e, 60 * GB);
+        e.inspected(
+            &app("a.exe"),
+            vec![FileEvent::Write {
+                path: r"C:\Users\jsmith\AppData\Local\Acme\jsmith secret.json".into(),
+                bytes: GB,
+                end_offset: 1_000,
+            }],
+        );
+        let id = alerts(&mut e)[0].id;
+        let Response::Text(Some(text)) = e.handle(Request::ShareText(id), 10) else {
+            panic!()
+        };
+        assert!(
+            !text.to_lowercase().contains("jsmith") && !text.contains("secret"),
+            "{text}"
+        );
+        assert!(text.contains("%LOCALAPPDATA%"));
+    }
+    #[test]
+    fn top_writers_are_ordered_by_total() {
+        let mut e = engine();
+        e.tick(10, &[p(1, "a.exe", 0), p(2, "b.exe", 0)]);
+        e.tick(10, &[p(1, "a.exe", 5), p(2, "b.exe", 9)]);
+        let Response::Top(top) = e.handle(Request::GetTop, 10) else {
+            panic!()
+        };
+        assert_eq!(top, vec![(app("b.exe"), 9), (app("a.exe"), 5)]);
+    }
+}

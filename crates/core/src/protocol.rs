@@ -1,0 +1,69 @@
+//! What the tray and the service say to each other: a 4-byte length, then JSON.
+use crate::{engine::Alert, rules::Sensitivity, sample::AppKey};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::io::{self, Read, Write};
+
+const MAX_MESSAGE: usize = 6_000_000;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Request {
+    GetAlerts,
+    Expected(u64),
+    Snooze(u64),
+    ShareText(u64),
+    DeleteHistory,
+    SetIndex(String),
+    GetTop,
+    SetSensitivity(Sensitivity),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Response {
+    Alerts(Vec<Alert>),
+    Text(Option<String>),
+    Top(Vec<(AppKey, u64)>),
+    Ok,
+    Error(String),
+}
+
+pub fn write_message<T: Serialize>(to: &mut impl Write, message: &T) -> io::Result<()> {
+    let body = serde_json::to_vec(message)?;
+    if body.len() > MAX_MESSAGE {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "message too large"));
+    }
+    to.write_all(&(body.len() as u32).to_le_bytes())?;
+    to.write_all(&body)?;
+    to.flush()
+}
+
+pub fn read_message<T: DeserializeOwned>(from: &mut impl Read) -> io::Result<T> {
+    let mut length = [0; 4];
+    from.read_exact(&mut length)?;
+    let length = u32::from_le_bytes(length) as usize;
+    if length > MAX_MESSAGE {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "message too large"));
+    }
+    let mut body = vec![0; length];
+    from.read_exact(&mut body)?;
+    Ok(serde_json::from_slice(&body)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_message_survives_the_round_trip() {
+        let mut wire = Vec::new();
+        write_message(&mut wire, &Request::Snooze(3)).unwrap();
+        assert_eq!(
+            read_message::<Request>(&mut wire.as_slice()).unwrap(),
+            Request::Snooze(3)
+        );
+    }
+    #[test]
+    fn an_oversize_length_is_refused_before_reading() {
+        let wire = 7_000_000u32.to_le_bytes();
+        assert!(read_message::<Request>(&mut wire.as_slice()).is_err());
+    }
+}

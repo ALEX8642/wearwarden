@@ -24,7 +24,8 @@ impl Store {
              CREATE TABLE IF NOT EXISTS writes(publisher TEXT, program TEXT, day INTEGER, bytes INTEGER,
                  PRIMARY KEY(publisher, program, day));
              CREATE TABLE IF NOT EXISTS mutes(publisher TEXT, program TEXT, accepted INTEGER,
-                 until_day INTEGER, PRIMARY KEY(publisher, program));",
+                 until_day INTEGER, rewriting INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(publisher, program));
+             CREATE TABLE IF NOT EXISTS flags(name TEXT PRIMARY KEY);",
         )?;
         Ok(Self(db))
     }
@@ -72,37 +73,81 @@ impl Store {
             .execute_batch("DELETE FROM days; DELETE FROM writes; DELETE FROM mutes; VACUUM;")
     }
 
-    pub fn set_expected(&self, app: &AppKey, accepted: u64) -> Result<()> {
+    pub fn set_expected(&self, app: &AppKey, accepted: u64, rewriting: bool) -> Result<()> {
         self.0.execute(
-            "INSERT INTO mutes VALUES(?1, ?2, ?3, 0)
-             ON CONFLICT(publisher, program) DO UPDATE SET accepted = excluded.accepted",
-            params![publisher(app), app.program, int(accepted)],
+            "INSERT INTO mutes VALUES(?1, ?2, ?3, 0, ?4)
+             ON CONFLICT(publisher, program) DO UPDATE SET accepted = excluded.accepted,
+                 rewriting = excluded.rewriting",
+            params![publisher(app), app.program, int(accepted), rewriting],
         )?;
         Ok(())
     }
 
     pub fn snooze(&self, app: &AppKey, until_day: u32) -> Result<()> {
         self.0.execute(
-            "INSERT INTO mutes VALUES(?1, ?2, 0, ?3)
+            "INSERT INTO mutes VALUES(?1, ?2, 0, ?3, 0)
              ON CONFLICT(publisher, program) DO UPDATE SET until_day = excluded.until_day",
             params![publisher(app), app.program, until_day],
         )?;
         Ok(())
     }
 
-    /// Whether volume alerts for this app are quiet on `day` at `today` bytes.
-    pub fn is_muted(&self, app: &AppKey, day: u32, today: u64) -> Result<bool> {
-        let row: Option<(i64, u32)> = self
+    /// Whether alerts for this app are quiet on `day` at `today` bytes. Rewriting that was not
+    /// there when the user said "Expected" is heard again.
+    pub fn is_muted(&self, app: &AppKey, day: u32, today: u64, rewriting: bool) -> Result<bool> {
+        let row: Option<(i64, u32, bool)> = self
             .0
             .query_row(
-                "SELECT accepted, until_day FROM mutes WHERE publisher = ?1 AND program = ?2",
+                "SELECT accepted, until_day, rewriting FROM mutes WHERE publisher = ?1 AND program = ?2",
                 params![publisher(app), app.program],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        Ok(row.is_some_and(|(accepted, until)| {
-            day < until || today < (accepted.max(0) as u64).saturating_mul(REALERT_MULTIPLE)
+        Ok(row.is_some_and(|(accepted, until, accepted_rewriting)| {
+            let within = today < (accepted.max(0) as u64).saturating_mul(REALERT_MULTIPLE);
+            day < until || (within && (!rewriting || accepted_rewriting))
         }))
+    }
+
+    pub fn day_total(&self, app: &AppKey, day: u32) -> Result<u64> {
+        let bytes: Option<i64> = self
+            .0
+            .query_row(
+                "SELECT bytes FROM writes WHERE publisher = ?1 AND program = ?2 AND day = ?3",
+                params![publisher(app), app.program, day],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(bytes.map_or(0, |b| b.max(0) as u64))
+    }
+
+    /// Every app's total from `since` onwards.
+    pub fn totals_since(&self, since: u32) -> Result<Vec<(AppKey, u64)>> {
+        let mut query = self.0.prepare(
+            "SELECT publisher, program, SUM(bytes) FROM writes WHERE day >= ?1 GROUP BY publisher, program",
+        )?;
+        let rows = query.query_map([since], |r| {
+            let publisher: String = r.get(0)?;
+            let app = AppKey {
+                publisher: (!publisher.is_empty()).then_some(publisher),
+                program: r.get(1)?,
+            };
+            Ok((app, r.get::<_, i64>(2)?.max(0) as u64))
+        })?;
+        rows.collect()
+    }
+
+    pub fn has_flag(&self, name: &str) -> Result<bool> {
+        let found: Option<u8> = self
+            .0
+            .query_row("SELECT 1 FROM flags WHERE name = ?1", [name], |r| r.get(0))
+            .optional()?;
+        Ok(found.is_some())
+    }
+
+    pub fn set_flag(&self, name: &str) -> Result<()> {
+        self.0.execute("INSERT OR IGNORE INTO flags VALUES(?1)", [name])?;
+        Ok(())
     }
 }
 
@@ -159,23 +204,31 @@ mod tests {
     fn delete_all_empties() {
         let s = store();
         run(&s, 1, Some(5));
-        s.set_expected(&app(), 10).unwrap();
+        s.set_expected(&app(), 10, false).unwrap();
         s.delete_all().unwrap();
         assert!(s.history(&app(), 2).unwrap().is_empty());
-        assert!(!s.is_muted(&app(), 2, 1).unwrap());
+        assert!(!s.is_muted(&app(), 2, 1, false).unwrap());
     }
     #[test]
     fn expected_realerts_at_three_times() {
         let s = store();
-        s.set_expected(&app(), 10).unwrap();
-        assert!(s.is_muted(&app(), 1, 29).unwrap());
-        assert!(!s.is_muted(&app(), 1, 30).unwrap());
+        s.set_expected(&app(), 10, false).unwrap();
+        assert!(s.is_muted(&app(), 1, 29, false).unwrap());
+        assert!(!s.is_muted(&app(), 1, 30, false).unwrap());
     }
     #[test]
     fn snooze_expires() {
         let s = store();
         s.snooze(&app(), 8).unwrap();
-        assert!(s.is_muted(&app(), 7, u64::MAX).unwrap());
-        assert!(!s.is_muted(&app(), 8, 1).unwrap());
+        assert!(s.is_muted(&app(), 7, u64::MAX, false).unwrap());
+        assert!(!s.is_muted(&app(), 8, 1, false).unwrap());
+    }
+    #[test]
+    fn new_rewriting_is_heard_despite_expected() {
+        let s = store();
+        s.set_expected(&app(), 10, false).unwrap();
+        assert!(!s.is_muted(&app(), 1, 10, true).unwrap());
+        s.set_expected(&app(), 10, true).unwrap();
+        assert!(s.is_muted(&app(), 1, 10, true).unwrap());
     }
 }
