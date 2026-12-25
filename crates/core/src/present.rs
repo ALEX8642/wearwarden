@@ -1,5 +1,6 @@
 //! The words and links the tray shows.
 use crate::engine::Alert;
+use crate::{diag::Entry, protocol::Status};
 
 const ISSUES: &str = "https://github.com/ALEX8642/wearwarden/issues/new?title=Signature&body=";
 
@@ -49,9 +50,73 @@ pub fn should_fetch(enabled: bool, last_day: Option<u32>, today: u32) -> bool {
     enabled && last_day != Some(today)
 }
 
+/// What the Status window says.
+pub fn status_text(service: Option<&Status>, tray_errors: &[Entry]) -> String {
+    let line = |e: &Entry| {
+        let os = e.os_error.map_or(String::new(), |n| format!(" (error {n})"));
+        format!("\n  {}{os}, {} times", e.code.as_str(), e.count)
+    };
+    let mut text = match service {
+        Some(s) => {
+            let mut text = format!("Version {}", s.version);
+            for part in &s.parts {
+                let state = if part.ok { "working" } else { "not working" };
+                text += &format!("\n{}: {state}", part.name);
+            }
+            text
+        }
+        None => "service: not reachable".into(),
+    };
+    let mut errors: Vec<&Entry> = service
+        .iter()
+        .flat_map(|s| &s.errors)
+        .chain(tray_errors)
+        .collect();
+    errors.sort_by_key(|e| std::cmp::Reverse(e.last));
+    if errors.is_empty() {
+        return text + "\n\nNo errors recorded.";
+    }
+    text += "\n\nRecent errors:";
+    for e in errors.into_iter().take(8) {
+        text += &line(e);
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_status_text_says_what_is_broken() {
+        use crate::{diag::Code, report::Working};
+        let status = crate::protocol::Status {
+            version: "0.1.0".into(),
+            parts: vec![
+                Working {
+                    name: "pipe".into(),
+                    ok: true,
+                },
+                Working {
+                    name: "trace".into(),
+                    ok: false,
+                },
+            ],
+            errors: vec![crate::diag::Entry {
+                code: Code::Trace,
+                location: "x:1".into(),
+                os_error: Some(5),
+                count: 3,
+                first: 0,
+                last: 100,
+            }],
+            debug_log: None,
+        };
+        let text = status_text(Some(&status), &[]);
+        assert!(text.contains("trace: not working"));
+        assert!(text.contains("trace (error 5), 3 times"));
+        assert!(status_text(None, &[]).contains("service: not reachable"));
+    }
     use crate::{engine::Alert, rewrite::Rewrite, rules::Reason, sample::AppKey};
 
     fn alert(rewrites: Vec<Rewrite>) -> Alert {

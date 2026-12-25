@@ -1,0 +1,162 @@
+//! Reports waiting to be sent, and copies of those that were. Each is one file the user can read.
+use crate::{
+    diag::Code,
+    report::{self, Fault},
+};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+const WAITING: usize = 20;
+const KEPT: usize = 50;
+
+pub struct Outbox(PathBuf);
+
+impl Outbox {
+    pub fn new(folder: &Path) -> Self {
+        Self(folder.to_path_buf())
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.0
+    }
+
+    pub fn add(&self, body: &[u8], now: u64) -> io::Result<PathBuf> {
+        let dir = self.0.join("pending");
+        fs::create_dir_all(&dir)?;
+        // Padded so names sort by age; the suffix keeps two in one second apart.
+        let path = (0..)
+            .map(|n| dir.join(format!("{now:012}-{n:03}.json")))
+            .find(|p| !p.exists())
+            .expect("unbounded");
+        fs::write(&path, body)?;
+        trim(&dir, WAITING);
+        Ok(path)
+    }
+
+    /// Oldest first.
+    pub fn pending(&self) -> Vec<PathBuf> {
+        files(&self.0.join("pending"))
+    }
+
+    pub fn sent(&self, path: &Path) {
+        self.keep(path, "sent");
+    }
+
+    /// The relay said no; sending it again would not change that.
+    pub fn rejected(&self, path: &Path) {
+        self.keep(path, "rejected");
+    }
+
+    fn keep(&self, path: &Path, folder: &str) {
+        let dir = self.0.join(folder);
+        let Some(name) = path.file_name() else { return };
+        if fs::create_dir_all(&dir).is_err() || fs::rename(path, dir.join(name)).is_err() {
+            let _ = fs::remove_file(path);
+        }
+        trim(&dir, KEPT);
+    }
+
+    /// Queue the automatic reports that are due, returning how many.
+    pub fn queue_auto(&self, version: &str, windows_build: u32, faults: &[Fault], now: u64) -> usize {
+        let record = self.0.join("auto-sent.json");
+        let mut sent: Vec<(String, u64)> = fs::read(&record)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        let mut queued = 0;
+        for fault in faults {
+            // A network that is down is not a bug, and could not be reported anyway.
+            if matches!(fault.code, Code::Download | Code::Send) || !report::due(&sent, version, fault, now) {
+                continue;
+            }
+            let body = serde_json::to_vec(&report::auto(version, windows_build, fault.clone()));
+            if body.is_ok_and(|body| self.add(&body, now).is_ok()) {
+                let key = report::key(version, fault);
+                sent.retain(|(k, _)| *k != key);
+                sent.push((key, now));
+                queued += 1;
+            }
+        }
+        if queued > 0 {
+            let excess = sent.len().saturating_sub(200);
+            sent.drain(..excess);
+            let _ = fs::write(record, serde_json::to_vec(&sent).unwrap_or_default());
+        }
+        queued
+    }
+}
+
+fn files(dir: &Path) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .collect();
+    found.sort();
+    found
+}
+
+fn trim(dir: &Path, keep: usize) {
+    let found = files(dir);
+    for old in &found[..found.len().saturating_sub(keep)] {
+        let _ = fs::remove_file(old);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diag::Entry;
+    use crate::report::Part;
+
+    fn outbox(name: &str) -> Outbox {
+        let dir = std::env::temp_dir().join(format!("ww-outbox-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        Outbox::new(&dir)
+    }
+
+    fn fault(code: Code) -> Fault {
+        Fault::new(
+            Part::Service,
+            &Entry {
+                code,
+                location: "crates/a.rs:1".into(),
+                os_error: None,
+                count: 1,
+                first: 0,
+                last: 0,
+            },
+        )
+    }
+
+    #[test]
+    fn a_report_waits_until_sent_then_is_kept() {
+        let out = outbox("sent");
+        let path = out.add(b"one", 5).unwrap();
+        out.add(b"two", 5).unwrap();
+        assert_eq!(out.pending().len(), 2);
+        out.sent(&path);
+        assert_eq!(out.pending().len(), 1);
+        assert_eq!(fs::read_dir(out.folder().join("sent")).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn only_so_many_wait() {
+        let out = outbox("cap");
+        for n in 0..25 {
+            out.add(b"x", n).unwrap();
+        }
+        assert_eq!(out.pending().len(), 20);
+    }
+
+    #[test]
+    fn automatic_reports_are_weekly_and_skip_network_failures() {
+        let out = outbox("auto");
+        let faults = [fault(Code::Trace), fault(Code::Download), fault(Code::Send)];
+        assert_eq!(out.queue_auto("0.1.0", 1, &faults, 100), 1);
+        assert_eq!(out.queue_auto("0.1.0", 1, &faults, 200), 0);
+        assert_eq!(out.queue_auto("0.1.0", 1, &faults, 100 + 8 * 86_400), 1);
+    }
+}
