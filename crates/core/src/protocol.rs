@@ -1,5 +1,5 @@
 //! What the tray and the service say to each other: a 4-byte length, then JSON.
-use crate::{engine::Alert, rules::Sensitivity, sample::AppKey};
+use crate::{diag::Entry, engine::Alert, report::Working, rules::Sensitivity, sample::AppKey};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
@@ -20,6 +20,10 @@ pub enum Request {
         remove: Vec<AppKey>,
     },
     SetSensitivity(Sensitivity),
+    /// What is working, and what has failed.
+    GetStatus,
+    /// Detailed logging, which ends by itself after a day.
+    SetDebug(bool),
     /// Whether the admin chose silent updates, asked before downloading anything.
     SilentUpdates,
     /// Install a downloaded package; the service verifies it first.
@@ -31,12 +35,22 @@ pub enum Request {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Status {
+    pub version: String,
+    pub parts: Vec<Working>,
+    pub errors: Vec<Entry>,
+    /// Only while debug logging is on.
+    pub debug_log: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Response {
     Alerts(Vec<Alert>),
     Text(Option<String>),
     Flag(bool),
     Apps(Vec<AppKey>),
     Top(Vec<(AppKey, u64)>),
+    Status(Status),
     Ok,
     Error(String),
 }

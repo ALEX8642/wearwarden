@@ -1,5 +1,6 @@
 //! Every decision the service makes. It does no I/O of its own beyond the store, and it saves
 //! only on first install, day change, a new alert, a user action, and when told to.
+use crate::diag::Code;
 use crate::{
     guard::redact_other_users,
     index::{parse_index, Exclusions, Index},
@@ -12,6 +13,7 @@ use crate::{
     store::Store,
 };
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
 /// One-minute ticks before the first-install look at the heaviest writers.
@@ -65,6 +67,8 @@ pub struct Engine {
     /// The profile folder of the user alerts are shown to.
     profile: Option<String>,
     saves: u64,
+    /// The last thing that failed, until the service records it.
+    fault: Cell<Option<Code>>,
 }
 
 impl Engine {
@@ -91,7 +95,12 @@ impl Engine {
             versions: HashMap::new(),
             profile: None,
             saves: 0,
+            fault: Cell::new(None),
         }
+    }
+
+    pub fn take_fault(&mut self) -> Option<Code> {
+        self.fault.take()
     }
 
     pub fn saves(&self) -> u64 {
@@ -124,7 +133,9 @@ impl Engine {
         if day != self.day {
             if self.primed {
                 self.save();
-                let _ = self.store.prune(day);
+                if self.store.prune(day).is_err() {
+                    self.fault.set(Some(Code::Save));
+                }
                 self.inspected_today.clear();
             }
             self.day = day;
@@ -184,14 +195,15 @@ impl Engine {
             return;
         }
         let today = self.today(app);
-        if self
-            .store
-            .is_muted(app, self.day, today, !rewrites.is_empty())
-            .unwrap_or(false)
-        {
+        let muted = self.store.is_muted(app, self.day, today, !rewrites.is_empty());
+        // Without the history there is nothing to judge against, or to say what was accepted.
+        let (Ok(muted), Some(history)) = (muted, self.history(app)) else {
+            self.fault.set(Some(Code::History));
+            return;
+        };
+        if muted {
             return;
         }
-        let history = self.store.history(app, self.day).unwrap_or_default();
         self.alerts.retain(|a| &a.app != app);
         let id = self.next_id;
         self.next_id += 1;
@@ -235,6 +247,7 @@ impl Engine {
         });
         // Anything that fails to save stays in memory for next time.
         if saved.is_err() {
+            self.fault.set(Some(Code::Save));
             return;
         }
         self.unsaved.clear();
@@ -272,7 +285,7 @@ impl Engine {
                 Response::Ok
             }
             Request::GetTop => Response::Top(self.top(day.saturating_sub(6))),
-            Request::Update { .. } | Request::SilentUpdates => {
+            Request::Update { .. } | Request::SilentUpdates | Request::GetStatus | Request::SetDebug(_) => {
                 Response::Error("handled by the service".into())
             }
             Request::SetSensitivity(s) => {
@@ -301,8 +314,16 @@ impl Engine {
         saved.saturating_add(self.unsaved.get(app).copied().unwrap_or(0))
     }
 
+    fn history(&self, app: &AppKey) -> Option<Vec<u64>> {
+        let history = self.store.history(app, self.day);
+        if history.is_err() {
+            self.fault.set(Some(Code::History));
+        }
+        history.ok()
+    }
+
     fn reason(&self, app: &AppKey) -> Option<Reason> {
-        let history = self.store.history(app, self.day).unwrap_or_default();
+        let history = self.history(app)?;
         let community = self.index.community(app);
         let excluded = self.exclusions.contains(app);
         judge(
@@ -437,6 +458,24 @@ mod tests {
         e.tick(10, &[p(1, "a.exe", bytes)])
     }
 
+    #[test]
+    fn unreadable_history_is_a_fault_not_a_new_program() {
+        let path = std::env::temp_dir().join(format!("ww-broken-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut e = Engine::new(Store::open(&path).unwrap(), Exclusions::default());
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch("DROP TABLE writes")
+            .unwrap();
+        assert!(spike(&mut e, 60 * GB).is_empty());
+        assert_eq!(e.take_fault(), Some(Code::History));
+        e.inspected(&app("a.exe"), rewriting());
+        assert!(alerts(&mut e).is_empty());
+        e.save();
+        assert_eq!(e.take_fault(), Some(Code::Save));
+        assert_eq!(e.take_fault(), None);
+        let _ = std::fs::remove_file(&path);
+    }
     #[test]
     fn what_was_written_before_start_is_not_counted() {
         let mut e = engine();
