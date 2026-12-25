@@ -6,9 +6,10 @@ Each phase ends when its "done when" is true.
 Plan: `docs/superpowers/plans/`. Design: `docs/superpowers/specs/`.
 
 ## 2. Soak (now)
-48 hours on one laptop.
-Done when: the service stayed up, its own CPU and writes are negligible, every alert is explained,
-and the tray menu and dialogs have been checked by eye.
+On one laptop, with the scenarios in `docs/test-plan.md`.
+Done when: 24 hours including a midnight, a sleep and a reboot, every alert is explained, the
+scenarios behaved as expected (or the gap is listed below), and the tray has been checked by eye.
+It then stays installed; look again after a week, when the personal baseline starts to apply.
 
 ## 3. Exhaustive review
 Standards and design, a security pass on everything that runs as SYSTEM, and the known issues below.
