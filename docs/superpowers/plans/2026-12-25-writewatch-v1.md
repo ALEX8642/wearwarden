@@ -19,7 +19,7 @@
 - Community data can raise an alert, never silence one.
 - History kept 90 days. File contents are never read.
 - The UI never calls traced writes physical SSD writes.
-- **writewatch itself writes under 10 MB a day** (plan's addition): sample in memory, save every 15 minutes.
+- **writewatch itself writes under 10 MB a day** (plan's addition): history and logs stay in memory; save only on first install, shutdown, sleep, day change, an alert or a user action. No periodic saves. The index file is rewritten only when its content changed.
 
 ## Review Focus
 
@@ -205,11 +205,13 @@ A segment survives only if it is a known-folder token or equals (ignoring case) 
 - `enum Request { GetAlerts, Expected(u64), Snooze(u64), ShareText(u64), DeleteHistory, SetIndex(Vec<u8>) }`
 - `enum Response { Alerts(Vec<Alert>), Text(Option<String>), Ok, Error(String) }`
 
+Saving: the engine holds today's totals and a capped in-memory log, and calls the store only on the events in Global Constraints (handle the service's shutdown and power notifications). The log is written out with an error or alert, never line by line.
+
 Engine, each minute: sample, accumulate, `judge`, skip muted, inspect suspects (once per app per day). First run: after one hour, inspect the 5 heaviest writers. Excluded apps: inspect once a week if they are among the 5 heaviest, and alert only on rewrites. The drive's total-writes counter (NVMe/SMART) is read daily and sent with alerts; omit it where unreadable.
 
 Pipe: only the installing user and admins; messages capped at 6 MB. `SetIndex` goes through `parse_index`, and a failure keeps the previous index.
 
-- [ ] **Step 1: Failing tests** against `engine` with fake sampler and tracer: `first_run_inspects_heaviest`, `suspect_inspected_once_per_day`, `excluded_app_alerts_only_on_rewrites`, `bad_index_keeps_previous`, `muted_app_is_silent`; plus `cargo tree -p service` lists no `ureq`, `reqwest` or `hyper`.
+- [ ] **Step 1: Failing tests** against `engine` with fake sampler and tracer: `first_run_inspects_heaviest`, `suspect_inspected_once_per_day`, `excluded_app_alerts_only_on_rewrites`, `bad_index_keeps_previous`, `muted_app_is_silent`, `quiet_day_saves_nothing_between_events` (1,000 ticks within one day, no alert: the fake store sees no write), `shutdown_sleep_day_change_and_alert_each_save`; plus `cargo tree -p service` lists no `ureq`, `reqwest` or `hyper`.
 - [ ] **Step 2:** Fail. **Step 3:** Implement. **Step 4:** Pass; check another local user cannot open the pipe. **Step 5:** Commit.
 
 ### Task 10: Tray app

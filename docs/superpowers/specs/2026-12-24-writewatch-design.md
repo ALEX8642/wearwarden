@@ -53,6 +53,11 @@ Cries wolf; becomes a resource hog; reveals what a user has installed.
 App name, code-signing publisher, app version, typical and busy daily writes (rounded to
 coarse buckets), generalised write locations, rewrite ratio bucket.
 
+## Own disk use
+History and diagnostic logs live in memory. They are saved only on first install, at shutdown or
+sleep, at the change of day, and on an event (an alert or a user action). A crash or power cut
+loses what was gathered since the last save; accepted. The index is rewritten only if it changed.
+
 ## Privacy requirements
 - Default: nothing about the PC leaves it. No telemetry, accounts or machine ID.
 - The whole index is downloaded, so the host never learns which apps a user has.
