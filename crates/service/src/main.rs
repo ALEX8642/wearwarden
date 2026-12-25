@@ -1,4 +1,12 @@
 #[cfg(windows)]
+mod pipe;
+#[cfg(windows)]
+mod defaults;
+#[cfg(windows)]
+mod config;
+#[cfg(windows)]
+mod app;
+#[cfg(windows)]
 mod handles;
 #[cfg(windows)]
 mod sample_win;
@@ -10,7 +18,12 @@ mod trace;
 mod util;
 
 #[cfg(windows)]
-fn main() {}
+fn main() {
+    if let Err(e) = app::run(std::env::args().skip(1).collect()) {
+        eprintln!("wearwarden-service: {e}");
+        std::process::exit(1);
+    }
+}
 
 #[cfg(not(windows))]
 fn main() {
