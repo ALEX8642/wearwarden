@@ -1,4 +1,4 @@
-# writewatch v1 Implementation Plan
+# WearWarden v1 Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust; `ferrisetw` (tracing), `windows` and `windows-service` crates, `rusqlite` (bundled), `serde`/`serde_json`, `tray-icon`, `eframe`, `ureq` (tray only), Inno Setup. Check each library's current docs before using it.
 
-**Spec:** `docs/superpowers/specs/2026-12-24-writewatch-design.md`
+**Spec:** `docs/superpowers/specs/2026-12-24-wearwarden-design.md`
 
 ## Global Constraints
 
@@ -19,7 +19,7 @@
 - Community data can raise an alert, never silence one.
 - History kept 90 days. File contents are never read.
 - The UI never calls traced writes physical SSD writes.
-- **writewatch itself writes under 10 MB a day** (plan's addition): history and logs stay in memory; save only on first install, shutdown, sleep, day change, an alert or a user action. No periodic saves. The index file is rewritten only when its content changed.
+- **WearWarden itself writes under 10 MB a day** (plan's addition): history and logs stay in memory; save only on first install, shutdown, sleep, day change, an alert or a user action. No periodic saves. The index file is rewritten only when its content changed.
 
 ## Review Focus
 
@@ -35,7 +35,7 @@
 crates/core/src/{lib,sample,rules,rewrite,scrub,index,store,protocol}.rs
 crates/service/src/{main,sample_win,signer,trace,engine,pipe}.rs
 crates/tray/src/{main,alerts,share,download}.rs
-spike/{rewriter,tracer}/     installer/writewatch.iss     index/index.json
+spike/{rewriter,tracer}/     installer/wearwarden.iss     index/index.json     assets/icon.svg
 ```
 
 ---
@@ -227,10 +227,36 @@ Alert shows app, amount, normal, files, with Details / Expected / Snooze (7 days
 
 ### Task 11: Installer and soak
 
-**Files:** Create `installer/writewatch.iss`, `README.md`.
+**Files:** Create `installer/wearwarden.iss`, `README.md`.
 
 - [ ] **Step 1:** Installer registers the service, restricts the data folder to admins and the installing user, adds the tray to startup, and offers data removal on uninstall.
 - [ ] **Step 2:** Run 48 hours on the test PC. Pass: under 1% of one core on average, under 100 MB memory, under 10 MB written per day, no false alert left unexplained.
 - [ ] **Step 3:** README states what is collected, what sharing reveals, and the limits. Commit.
 
-**Before any public release (owner's decisions):** code-signing certificate (costs money), final name, licence, public GitHub repo.
+### Task 12: Repo basics (do before Task 2)
+
+**Files:** `LICENSE` (MIT), `index/LICENSE` (CC0), `README.md`, `.github/workflows/ci.yml`, `rustfmt.toml`, `deny.toml`.
+
+- [ ] CI on every push: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test -p core`, dependency audit (`cargo deny check`), all on Linux. Windows build and tests only on pull requests and `main`.
+- [ ] Run the same commands locally before committing.
+
+### Task 13: Sensitivity, "Expected" re-alert, top-writers window, icon
+
+**Files:** `crates/core/src/{rules,store}.rs`, `crates/tray/src/top.rs`, `assets/icon.svg`.
+
+**Produces:** `enum Sensitivity { Quiet, Normal, Sensitive }` with (multiple, floor): (10, 5 GB), (5, 1 GB), (3, 500 MB), passed to `judge`; `set_expected(&AppKey, accepted: u64)`; muted while today < 3 * accepted; `Store::top(since: u32, n: usize) -> Vec<(AppKey, u64)>`.
+
+- [ ] Tests first: `quiet_needs_more_than_normal`, `expected_realerts_at_three_times`, `new_rewriting_realerts_despite_expected`, `top_orders_by_total`.
+- [ ] Icon: drive with heartbeat line; render at 16, 32, 256 px and have the owner pick.
+
+### Task 14: Updates
+
+**Files:** `crates/core/src/update.rs`, `crates/tray/src/download.rs`, `crates/service/src/update.rs`.
+
+**Produces:** `fn verify_update(package: &[u8], signature: &[u8], public_key: &[u8], new: Version, installed: Version) -> Result<(), UpdateError>` (ed25519 over version and package).
+
+- [ ] Tests first: `rejects_wrong_key`, `rejects_tampered_package`, `rejects_downgrade`, `rejects_relabelled_version`, `silent_install_off_by_default`.
+- [ ] Service copies the package to an admin-only folder, verifies that copy, then runs it. Enabling silent install needs an elevated prompt.
+- [ ] Signing is a local script run by the owner; the private key never enters the repo or CI.
+
+**Before any public release (owner's decision):** making the GitHub repo public.

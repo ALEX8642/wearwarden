@@ -1,4 +1,4 @@
-# writewatch (working name): design
+# WearWarden: design
 
 Status: APPROVED (2026-12-25)
 
@@ -77,7 +77,20 @@ loses what was gathered since the last save; accepted. The index is rewritten on
 - Community data can raise an alert, never silence one, so a poisoned entry cannot hide an app.
   Cost: community "this is normal" numbers do not reduce false alarms in v1.
 - Index changes are reviewed before merge; low "normal" numbers could cause false alarms.
-- Signed releases; no self-updating of the elevated service in v1.
+- **Updates:** by default the app only says a new version exists (the check can be turned off).
+  Silent install is opt-in, chosen by an admin. The tray downloads; the service, which has no
+  network code, installs only a package signed with the project's own key (public key built into
+  the app) and newer than the one installed. The private key is never stored in GitHub or CI.
+- No paid code-signing certificate. Windows may warn on first install; checksums are published.
+
+## Product decisions
+- "Expected" quiets an app's volume alerts; it speaks up again at 3x the accepted amount (tune in
+  testing) or if rewriting starts after an update.
+- A "top writers this week" window from the tray.
+- One sensitivity setting: Quiet, Normal (default), Sensitive.
+- Icon: a drive with a heartbeat line, flat, two colours, readable at tray size.
+- MIT licence; community signatures CC0. CI, lint and tests. GitHub repo private until it works
+  end to end.
 
 ## Constraints and testing
 **First step:** a throwaway test on a real Windows PC (with the owner's OK) that tracing
