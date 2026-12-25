@@ -27,10 +27,18 @@ fn embedded(path: &Path) -> Option<String> {
         // Never go to the network: the service has none.
         data.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL;
         let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
-        let status = WinVerifyTrust(ptr::null_mut(), &mut action, (&mut data as *mut WINTRUST_DATA).cast());
+        let status = WinVerifyTrust(
+            ptr::null_mut(),
+            &mut action,
+            (&mut data as *mut WINTRUST_DATA).cast(),
+        );
         let name = (status == 0).then(|| signer_name(data.hWVTStateData)).flatten();
         data.dwStateAction = WTD_STATEACTION_CLOSE;
-        WinVerifyTrust(ptr::null_mut(), &mut action, (&mut data as *mut WINTRUST_DATA).cast());
+        WinVerifyTrust(
+            ptr::null_mut(),
+            &mut action,
+            (&mut data as *mut WINTRUST_DATA).cast(),
+        );
         name
     }
 }

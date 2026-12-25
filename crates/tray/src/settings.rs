@@ -13,7 +13,11 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { download_list: true, check_updates: true, sensitivity: Sensitivity::Normal }
+        Self {
+            download_list: true,
+            check_updates: true,
+            sensitivity: Sensitivity::Normal,
+        }
     }
 }
 

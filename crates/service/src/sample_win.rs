@@ -1,5 +1,8 @@
-use crate::util::{Handle, from_wide};
-use std::{mem, path::{Path, PathBuf}};
+use crate::util::{from_wide, Handle};
+use std::{
+    mem,
+    path::{Path, PathBuf},
+};
 use wearwarden_core::sample::{AppKey, ProcSample};
 use windows_sys::Win32::{
     Foundation::FILETIME,
@@ -15,7 +18,9 @@ pub fn sample(publisher: &mut dyn FnMut(&Path) -> Option<String>) -> Vec<(ProcSa
 fn pids() -> Vec<u32> {
     let mut pids = Vec::new();
     unsafe {
-        let Some(snapshot) = Handle::new(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)) else { return pids };
+        let Some(snapshot) = Handle::new(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)) else {
+            return pids;
+        };
         let mut entry: PROCESSENTRY32W = mem::zeroed();
         entry.dwSize = mem::size_of::<PROCESSENTRY32W>() as u32;
         let mut more = Process32FirstW(snapshot.0, &mut entry);
@@ -46,7 +51,10 @@ fn one(pid: u32, publisher: &mut dyn FnMut(&Path) -> Option<String>) -> Option<(
         let sample = ProcSample {
             pid,
             started: u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime),
-            app: AppKey { publisher: publisher(&path), program },
+            app: AppKey {
+                publisher: publisher(&path),
+                program,
+            },
             written: io.WriteTransferCount,
         };
         Some((sample, path))
@@ -64,6 +72,9 @@ mod tests {
         let all = sample(&mut |_| None);
         let (mine, path) = all.iter().find(|(s, _)| s.pid == me).unwrap();
         assert!(mine.written >= 1_000_000 && mine.started > 0);
-        assert_eq!(mine.app.program, path.file_name().unwrap().to_string_lossy().to_lowercase());
+        assert_eq!(
+            mine.app.program,
+            path.file_name().unwrap().to_string_lossy().to_lowercase()
+        );
     }
 }

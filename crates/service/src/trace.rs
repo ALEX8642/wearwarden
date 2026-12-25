@@ -53,7 +53,9 @@ impl State {
         if !matches!(id, 10 | 12) && !(ours && matches!(id, 16 | 27)) {
             return;
         }
-        let Ok(schema) = locator.event_schema(record) else { return };
+        let Ok(schema) = locator.event_schema(record) else {
+            return;
+        };
         let p = Parser::create(record, &schema);
         match id {
             10 if self.by_key.len() < MOST_NAMES => {
@@ -133,7 +135,12 @@ pub fn stop_stale() {
         props.p.Wnode.BufferSize = mem::size_of::<Props>() as u32;
         props.p.LoggerNameOffset = mem::size_of::<EVENT_TRACE_PROPERTIES>() as u32;
         props.p.LogFileNameOffset = props.p.LoggerNameOffset + 2048;
-        ControlTraceW(mem::zeroed(), wide(SESSION).as_ptr(), &mut props.p, EVENT_TRACE_CONTROL_STOP);
+        ControlTraceW(
+            mem::zeroed(),
+            wide(SESSION).as_ptr(),
+            &mut props.p,
+            EVENT_TRACE_CONTROL_STOP,
+        );
     }
 }
 
@@ -152,7 +159,10 @@ fn drives() -> Vec<(String, String)> {
 pub fn inspect(pids: &[u32], limit: Duration) -> Result<Vec<FileEvent>, String> {
     handles::enable_debug_privilege();
     stop_stale();
-    let state = Arc::new(Mutex::new(State { pids: pids.to_vec(), ..State::default() }));
+    let state = Arc::new(Mutex::new(State {
+        pids: pids.to_vec(),
+        ..State::default()
+    }));
     let shared = state.clone();
     let provider = Provider::by_guid(KERNEL_FILE)
         .any(KEYWORDS)
@@ -192,11 +202,19 @@ pub fn inspect(pids: &[u32], limit: Duration) -> Result<Vec<FileEvent>, String> 
         .into_events()
         .into_iter()
         .map(|event| match event {
-            FileEvent::Write { path, bytes, end_offset } => {
+            FileEvent::Write {
+                path,
+                bytes,
+                end_offset,
+            } => {
                 let path = dos_path(&path, &drives);
                 // The file may be far bigger than the part written during the trace.
                 let length = std::fs::metadata(&path).map_or(0, |m| m.len());
-                FileEvent::Write { path, bytes, end_offset: end_offset.max(length) }
+                FileEvent::Write {
+                    path,
+                    bytes,
+                    end_offset: end_offset.max(length),
+                }
             }
             other => other,
         })
@@ -206,7 +224,10 @@ pub fn inspect(pids: &[u32], limit: Duration) -> Result<Vec<FileEvent>, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, io::{Seek, Write}};
+    use std::{
+        fs,
+        io::{Seek, Write},
+    };
     use wearwarden_core::rewrite::find_rewrites;
 
     /// Needs admin rights.
@@ -235,8 +256,15 @@ mod tests {
         let found = find_rewrites(&events);
         fs::remove_dir_all(&dir).unwrap();
         for file in ["index.json", "held.log"] {
-            let r = found.iter().find(|r| r.path.ends_with(file)).unwrap_or_else(|| panic!("{file}: {found:#?}"));
-            assert!((140_000_000..=160_000_000).contains(&r.written), "{file}: {}", r.written);
+            let r = found
+                .iter()
+                .find(|r| r.path.ends_with(file))
+                .unwrap_or_else(|| panic!("{file}: {found:#?}"));
+            assert!(
+                (140_000_000..=160_000_000).contains(&r.written),
+                "{file}: {}",
+                r.written
+            );
             assert!(r.path.starts_with("C:\\"), "{}", r.path);
         }
     }

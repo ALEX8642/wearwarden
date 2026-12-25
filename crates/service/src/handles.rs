@@ -44,7 +44,10 @@ pub fn enable_debug_privilege() {
         }
         let privileges = TOKEN_PRIVILEGES {
             PrivilegeCount: 1,
-            Privileges: [LUID_AND_ATTRIBUTES { Luid: id, Attributes: SE_PRIVILEGE_ENABLED }],
+            Privileges: [LUID_AND_ATTRIBUTES {
+                Luid: id,
+                Attributes: SE_PRIVILEGE_ENABLED,
+            }],
         };
         AdjustTokenPrivileges(token.0, 0, &privileges, 0, ptr::null_mut(), ptr::null_mut());
     }

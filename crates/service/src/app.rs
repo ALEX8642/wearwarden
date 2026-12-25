@@ -45,7 +45,8 @@ struct Options {
 
 fn options(args: &[String]) -> Options {
     let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1));
-    let seconds = |flag, default| Duration::from_secs(value(flag).and_then(|v| v.parse().ok()).unwrap_or(default));
+    let seconds =
+        |flag, default| Duration::from_secs(value(flag).and_then(|v| v.parse().ok()).unwrap_or(default));
     Options {
         data: value("--data").map_or_else(config::data_dir, PathBuf::from),
         tick: seconds("--tick", 60),
@@ -58,7 +59,10 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("--publisher") => {
             let path = args.get(1).ok_or("usage: --publisher <file>")?;
-            println!("{}", signer::publisher(Path::new(path)).unwrap_or_else(|| "(unsigned)".into()));
+            println!(
+                "{}",
+                signer::publisher(Path::new(path)).unwrap_or_else(|| "(unsigned)".into())
+            );
             Ok(())
         }
         Some("--console") => {
@@ -88,7 +92,9 @@ fn service_main(_: Vec<OsString>) {
         }
         _ => ServiceControlHandlerResult::NotImplemented,
     };
-    let Ok(status) = service_control_handler::register(SERVICE, handler) else { return };
+    let Ok(status) = service_control_handler::register(SERVICE, handler) else {
+        return;
+    };
     let status = STATUS.get_or_init(|| status);
     let report = |state, accept, code| {
         let _ = status.set_service_status(ServiceStatus {
@@ -101,12 +107,15 @@ fn service_main(_: Vec<OsString>) {
             process_id: None,
         });
     };
-    let accept = ServiceControlAccept::STOP
-        | ServiceControlAccept::PRESHUTDOWN
-        | ServiceControlAccept::POWER_EVENT;
+    let accept =
+        ServiceControlAccept::STOP | ServiceControlAccept::PRESHUTDOWN | ServiceControlAccept::POWER_EVENT;
     report(ServiceState::Running, accept, 0);
     let result = engine_loop(options(&[]), tx, rx);
-    report(ServiceState::Stopped, ServiceControlAccept::empty(), u32::from(result.is_err()));
+    report(
+        ServiceState::Stopped,
+        ServiceControlAccept::empty(),
+        u32::from(result.is_err()),
+    );
 }
 
 fn today() -> u32 {
@@ -122,7 +131,10 @@ struct Publishers(HashMap<(PathBuf, Option<SystemTime>), Option<String>>);
 impl Publishers {
     fn of(&mut self, path: &Path) -> Option<String> {
         let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
-        self.0.entry((path.to_path_buf(), modified)).or_insert_with(|| signer::publisher(path)).clone()
+        self.0
+            .entry((path.to_path_buf(), modified))
+            .or_insert_with(|| signer::publisher(path))
+            .clone()
     }
 }
 
@@ -168,7 +180,9 @@ fn engine_loop(
             if requests.send(Message::Request(request, reply)).is_err() {
                 return Response::Error("stopping".into());
             }
-            answer.recv().unwrap_or_else(|_| Response::Error("stopping".into()))
+            answer
+                .recv()
+                .unwrap_or_else(|_| Response::Error("stopping".into()))
         });
         if let Err(e) = served {
             eprintln!("pipe failed: {e}");
@@ -179,15 +193,24 @@ fn engine_loop(
     for message in rx {
         match message {
             Message::Tick => {
-                let samples: Vec<_> =
-                    sample_win::sample(&mut |p| publishers.of(p)).into_iter().map(|(s, _)| s).collect();
+                let samples: Vec<_> = sample_win::sample(&mut |p| publishers.of(p))
+                    .into_iter()
+                    .map(|(s, _)| s)
+                    .collect();
                 for job in engine.tick(today(), &samples) {
                     println!("inspecting {}", job.app.program);
                     let _ = jobs.send(job);
                 }
             }
             Message::Inspected(app, events) => engine.inspected(&app, events),
-            Message::Request(Request::Update { package, signature, version }, reply) => {
+            Message::Request(
+                Request::Update {
+                    package,
+                    signature,
+                    version,
+                },
+                reply,
+            ) => {
                 let done = if config.silent_updates {
                     install(&options.data, Path::new(&package), &signature, &version)
                 } else {
@@ -211,8 +234,10 @@ fn engine_loop(
 /// The release key, fixed when the program is built. Without one, updates are refused.
 fn release_key() -> Option<[u8; 32]> {
     let hex = option_env!("WEARWARDEN_UPDATE_KEY")?;
-    let bytes: Vec<u8> =
-        (0..hex.len()).step_by(2).filter_map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok()).collect();
+    let bytes: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .filter_map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
+        .collect();
     bytes.try_into().ok()
 }
 

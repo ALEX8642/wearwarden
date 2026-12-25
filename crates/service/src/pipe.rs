@@ -23,7 +23,8 @@ pub const CLIENT_ACCESS: u32 = 0x0012_019B;
 fn security_descriptor(user_sid: &str) -> String {
     let mut sddl = String::from("D:P(A;;GA;;;SY)(A;;GA;;;BA)");
     // Only a well-formed SID goes in, so the config cannot widen access by injection.
-    let is_sid = user_sid.starts_with("S-1-") && user_sid.chars().all(|c| c.is_ascii_digit() || "S-".contains(c));
+    let is_sid =
+        user_sid.starts_with("S-1-") && user_sid.chars().all(|c| c.is_ascii_digit() || "S-".contains(c));
     if is_sid {
         sddl += &format!("(A;;{CLIENT_ACCESS:#x};;;{user_sid})");
     }
@@ -107,7 +108,10 @@ mod tests {
     }
     #[test]
     fn a_crafted_sid_cannot_add_rules() {
-        assert_eq!(security_descriptor("S-1-1-0)(A;;GA;;;WD"), "D:P(A;;GA;;;SY)(A;;GA;;;BA)");
+        assert_eq!(
+            security_descriptor("S-1-1-0)(A;;GA;;;WD"),
+            "D:P(A;;GA;;;SY)(A;;GA;;;BA)"
+        );
         assert!(security_descriptor("S-1-5-21-7").ends_with("(A;;0x12019b;;;S-1-5-21-7)"));
     }
 }

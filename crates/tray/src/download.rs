@@ -10,19 +10,63 @@ use wearwarden_core::{present::should_fetch, protocol::Request};
 const INDEX: &str = "https://raw.githubusercontent.com/ALEX8642/wearwarden/main/index/index.json";
 const LATEST: &str = "https://api.github.com/repos/ALEX8642/wearwarden/releases/latest";
 const LARGEST: u64 = 5_000_000;
+const LARGEST_PACKAGE: u64 = 100_000_000;
 
-fn get(url: &str) -> Option<String> {
+fn get_bytes(url: &str, largest: u64) -> Option<Vec<u8>> {
     let response = ureq::get(url).header("User-Agent", "wearwarden").call().ok()?;
-    let mut text = String::new();
-    response.into_body().into_reader().take(LARGEST + 1).read_to_string(&mut text).ok()?;
-    (text.len() as u64 <= LARGEST).then_some(text)
+    let mut bytes = Vec::new();
+    response
+        .into_body()
+        .into_reader()
+        .take(largest + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= largest).then_some(bytes)
 }
 
-fn newer_release() -> Option<String> {
+fn get(url: &str) -> Option<String> {
+    String::from_utf8(get_bytes(url, LARGEST)?).ok()
+}
+
+struct Release {
+    version: String,
+    setup: Option<String>,
+    signature: Option<String>,
+}
+
+fn newer_release() -> Option<Release> {
     let release: serde_json::Value = serde_json::from_str(&get(LATEST)?).ok()?;
-    let tag = release.get("tag_name")?.as_str()?.trim_start_matches('v').to_string();
+    let version = release
+        .get("tag_name")?
+        .as_str()?
+        .trim_start_matches('v')
+        .to_string();
     let parse = |v: &str| -> Option<Vec<u32>> { v.split('.').map(|n| n.parse().ok()).collect() };
-    (parse(&tag)? > parse(env!("CARGO_PKG_VERSION"))?).then_some(tag)
+    let asset = |suffix: &str| {
+        release.get("assets")?.as_array()?.iter().find_map(|a| {
+            let url = a.get("browser_download_url")?.as_str()?;
+            url.ends_with(suffix).then(|| url.to_string())
+        })
+    };
+    (parse(&version)? > parse(env!("CARGO_PKG_VERSION"))?).then(|| Release {
+        setup: asset("setup.exe"),
+        signature: asset("setup.exe.sig"),
+        version,
+    })
+}
+
+/// Hand the package to the service, which installs it only if the admin chose silent updates and
+/// the signature holds.
+fn try_install(release: &Release) -> Option<()> {
+    let package = std::env::temp_dir().join("wearwarden-setup.exe");
+    let signature = get_bytes(release.signature.as_ref()?, 64)?;
+    std::fs::write(&package, get_bytes(release.setup.as_ref()?, LARGEST_PACKAGE)?).ok()?;
+    let request = Request::Update {
+        package: package.to_string_lossy().into_owned(),
+        signature,
+        version: release.version.clone(),
+    };
+    matches!(client::ask(&request), Ok(wearwarden_core::protocol::Response::Ok)).then_some(())
 }
 
 /// Runs for the life of the tray app.
@@ -31,7 +75,9 @@ pub fn run(shared: Arc<Mutex<settings::Settings>>, notify: impl Fn(&str)) {
     let (mut fetched, mut checked) = (None, None);
     loop {
         let choices = shared.lock().map(|s| s.clone()).unwrap_or_default();
-        let today = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| (d.as_secs() / 86_400) as u32);
+        let today = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| (d.as_secs() / 86_400) as u32);
         if should_fetch(choices.download_list, fetched, today) {
             if let Some(text) = get(INDEX) {
                 fetched = Some(today);
@@ -48,8 +94,12 @@ pub fn run(shared: Arc<Mutex<settings::Settings>>, notify: impl Fn(&str)) {
         }
         if should_fetch(choices.check_updates, checked, today) {
             checked = Some(today);
-            if let Some(version) = newer_release() {
-                notify(&format!("WearWarden {version} is available."));
+            if let Some(release) = newer_release() {
+                let version = &release.version;
+                match try_install(&release) {
+                    Some(()) => notify(&format!("WearWarden is updating to {version}.")),
+                    None => notify(&format!("WearWarden {version} is available.")),
+                }
             }
         }
         // The service forgets these when it restarts.

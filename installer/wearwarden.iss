@@ -1,0 +1,77 @@
+; Build: cargo build --release, then ISCC installer\wearwarden.iss
+#define Version "0.1.0"
+
+[Setup]
+AppId={{6B0C2F1E-6C3A-4C1B-9A52-7D0D2B5E9A41}
+AppName=WearWarden
+AppVersion={#Version}
+DefaultDirName={autopf}\WearWarden
+PrivilegesRequired=admin
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+OutputDir=..\target\installer
+OutputBaseFilename=wearwarden-{#Version}-setup
+SetupIconFile=..\assets\icon.ico
+UninstallDisplayIcon={app}\wearwarden-tray.exe
+LicenseFile=..\LICENSE
+CloseApplications=yes
+
+[Tasks]
+Name: "silentupdates"; Description: "Install updates automatically (signed releases only)"; Flags: unchecked
+
+[Files]
+Source: "..\target\release\wearwarden-service.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\target\release\wearwarden-tray.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "setup-data.ps1"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+Name: "{autoprograms}\WearWarden"; Filename: "{app}\wearwarden-tray.exe"; AppUserModelID: "WearWarden"
+
+[Registry]
+Root: HKLM; Subkey: "SOFTWARE\Classes\AppUserModelId\WearWarden"; ValueType: string; ValueName: "DisplayName"; ValueData: "WearWarden"; Flags: uninsdeletekey
+Root: HKLM; Subkey: "SOFTWARE\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "WearWarden"; ValueData: """{app}\wearwarden-tray.exe"""; Flags: uninsdeletevalue
+
+[Run]
+Filename: "{app}\wearwarden-tray.exe"; Description: "Start WearWarden"; Flags: nowait postinstall skipifsilent runasoriginaluser
+
+[UninstallRun]
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM wearwarden-tray.exe"; Flags: runhidden; RunOnceId: "tray"
+Filename: "{sys}\sc.exe"; Parameters: "stop WearWarden"; Flags: runhidden; RunOnceId: "stop"
+Filename: "{sys}\sc.exe"; Parameters: "delete WearWarden"; Flags: runhidden; RunOnceId: "delete"
+Filename: "{sys}\logman.exe"; Parameters: "stop wearwarden-inspect -ets"; Flags: runhidden; RunOnceId: "trace"
+
+[Code]
+procedure Run(const Program_, Params: String);
+var Code: Integer;
+begin
+  if not Exec(ExpandConstant(Program_), Params, '', SW_HIDE, ewWaitUntilTerminated, Code) then
+    Log('could not run ' + Program_);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Run('{sys}\sc.exe', 'stop WearWarden');
+  Sleep(2000);
+  Result := '';
+end;
+
+procedure CurStepChanged(Step: TSetupStep);
+var Silent, Exe: String;
+begin
+  if Step <> ssPostInstall then exit;
+  if WizardIsTaskSelected('silentupdates') then Silent := 'true' else Silent := 'false';
+  Run('{sys}\WindowsPowerShell\v1.0\powershell.exe',
+      '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\setup-data.ps1') + '" -SilentUpdates ' + Silent);
+  Exe := '\"' + ExpandConstant('{app}\wearwarden-service.exe') + '\"';
+  Run('{sys}\sc.exe', 'create WearWarden binPath= "' + Exe + '" start= auto DisplayName= "WearWarden"');
+  Run('{sys}\sc.exe', 'config WearWarden binPath= "' + Exe + '" start= auto');
+  Run('{sys}\sc.exe', 'failure WearWarden reset= 86400 actions= restart/60000/restart/60000//');
+  Run('{sys}\sc.exe', 'start WearWarden');
+end;
+
+procedure CurUninstallStepChanged(Step: TUninstallStep);
+begin
+  if (Step = usPostUninstall) and not UninstallSilent then
+    if MsgBox('Also delete WearWarden''s recorded history?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+      DelTree(ExpandConstant('{commonappdata}\WearWarden'), True, True, True);
+end;

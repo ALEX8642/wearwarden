@@ -21,7 +21,14 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 pub fn info(text: &str) {
-    unsafe { MessageBoxW(ptr::null_mut(), wide(text).as_ptr(), wide(TITLE).as_ptr(), MB_ICONINFORMATION) };
+    unsafe {
+        MessageBoxW(
+            ptr::null_mut(),
+            wide(text).as_ptr(),
+            wide(TITLE).as_ptr(),
+            MB_ICONINFORMATION,
+        )
+    };
 }
 
 /// Yes or no, with No as the safe default.
@@ -31,9 +38,17 @@ pub fn confirm(text: &str) -> bool {
 }
 
 fn details(alert: &Alert) -> String {
-    let mut text = format!("Publisher: {}\n", alert.app.publisher.as_deref().unwrap_or("not signed"));
+    let mut text = format!(
+        "Publisher: {}\n",
+        alert.app.publisher.as_deref().unwrap_or("not signed")
+    );
     for r in alert.rewrites.iter().take(5) {
-        text += &format!("\n{}\n    wrote {}, file is {}", r.path, size(r.written), size(r.size));
+        text += &format!(
+            "\n{}\n    wrote {}, file is {}",
+            r.path,
+            size(r.written),
+            size(r.size)
+        );
     }
     text
 }
@@ -45,11 +60,17 @@ pub fn alert(alert: &Alert, ask: impl Fn(Request) -> Option<Response>) {
     let mut buttons: Vec<TASKDIALOG_BUTTON> = [EXPECTED, SNOOZE]
         .into_iter()
         .zip(&labels)
-        .map(|(id, label)| TASKDIALOG_BUTTON { nButtonID: id, pszButtonText: label.as_ptr() })
+        .map(|(id, label)| TASKDIALOG_BUTTON {
+            nButtonID: id,
+            pszButtonText: label.as_ptr(),
+        })
         .collect();
     // Unsigned programs are never shared.
     if alert.app.publisher.is_some() {
-        buttons.push(TASKDIALOG_BUTTON { nButtonID: SHARE, pszButtonText: labels[2].as_ptr() });
+        buttons.push(TASKDIALOG_BUTTON {
+            nButtonID: SHARE,
+            pszButtonText: labels[2].as_ptr(),
+        });
     }
     let mut choice = IDCANCEL;
     unsafe {
@@ -82,6 +103,15 @@ fn share(id: u64, ask: impl Fn(Request) -> Option<Response>) {
     let question = format!("This is everything that will be sent:\n\n{text}\n\n{SHARE_WARNING}\n\nOpen it?");
     if confirm(&question) {
         let (verb, url) = (wide("open"), wide(&share_url(&text)));
-        unsafe { ShellExecuteW(ptr::null_mut(), verb.as_ptr(), url.as_ptr(), ptr::null(), ptr::null(), 1) };
+        unsafe {
+            ShellExecuteW(
+                ptr::null_mut(),
+                verb.as_ptr(),
+                url.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                1,
+            )
+        };
     }
 }

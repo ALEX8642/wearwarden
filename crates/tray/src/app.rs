@@ -17,7 +17,9 @@ use wearwarden_core::{
     protocol::{Request, Response},
     rules::Sensitivity,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, SetTimer, TranslateMessage, MSG};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, GetMessageW, SetTimer, TranslateMessage, MSG,
+};
 
 const POLL: Duration = Duration::from_secs(30);
 
@@ -26,7 +28,9 @@ fn notify(text: &str) {
 }
 
 fn icon() -> Icon {
-    let decoder = png::Decoder::new(std::io::Cursor::new(include_bytes!("../../../assets/icon-32.png")));
+    let decoder = png::Decoder::new(std::io::Cursor::new(include_bytes!(
+        "../../../assets/icon-32.png"
+    )));
     let mut reader = decoder.read_info().expect("built-in icon");
     let mut pixels = vec![0; reader.output_buffer_size().expect("built-in icon")];
     let frame = reader.next_frame(&mut pixels).expect("built-in icon");
@@ -47,9 +51,11 @@ fn alerts() -> Vec<Alert> {
 
 fn show_top() {
     let text = match ask(Request::GetTop) {
-        Some(Response::Top(top)) if !top.is_empty() => {
-            top.iter().map(|(app, bytes)| format!("{}    {}", size(*bytes), app.program)).collect::<Vec<_>>().join("\n")
-        }
+        Some(Response::Top(top)) if !top.is_empty() => top
+            .iter()
+            .map(|(app, bytes)| format!("{}    {}", size(*bytes), app.program))
+            .collect::<Vec<_>>()
+            .join("\n"),
         Some(_) => "Nothing recorded yet.".into(),
         None => "The WearWarden service is not running.".into(),
     };
@@ -64,8 +70,14 @@ pub fn run() {
     let top = MenuItem::new("Top writers this week", true, None);
     let levels = [
         (Sensitivity::Quiet, CheckMenuItem::new("Quiet", true, false, None)),
-        (Sensitivity::Normal, CheckMenuItem::new("Normal", true, false, None)),
-        (Sensitivity::Sensitive, CheckMenuItem::new("Sensitive", true, false, None)),
+        (
+            Sensitivity::Normal,
+            CheckMenuItem::new("Normal", true, false, None),
+        ),
+        (
+            Sensitivity::Sensitive,
+            CheckMenuItem::new("Sensitive", true, false, None),
+        ),
     ];
     for (level, item) in &levels {
         item.set_checked(*level == choices.sensitivity);
@@ -76,19 +88,22 @@ pub fn run() {
     let delete = MenuItem::new("Delete history\u{2026}", true, None);
     let quit = MenuItem::new("Quit", true, None);
     let menu = Menu::new();
-    let built = levels.iter().try_for_each(|(_, item)| sensitivity.append(item)).and_then(|()| {
-        menu.append_items(&[
-            &open_alerts,
-            &top,
-            &PredefinedMenuItem::separator(),
-            &sensitivity,
-            &download_list,
-            &check_updates,
-            &delete,
-            &PredefinedMenuItem::separator(),
-            &quit,
-        ])
-    });
+    let built = levels
+        .iter()
+        .try_for_each(|(_, item)| sensitivity.append(item))
+        .and_then(|()| {
+            menu.append_items(&[
+                &open_alerts,
+                &top,
+                &PredefinedMenuItem::separator(),
+                &sensitivity,
+                &download_list,
+                &check_updates,
+                &delete,
+                &PredefinedMenuItem::separator(),
+                &quit,
+            ])
+        });
     built.expect("tray menu");
     let _tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
@@ -119,7 +134,9 @@ pub fn run() {
                 }
             }
         }
-        let Ok(event) = MenuEvent::receiver().try_recv() else { continue };
+        let Ok(event) = MenuEvent::receiver().try_recv() else {
+            continue;
+        };
         let id = event.id();
         if id == open_alerts.id() {
             let found = alerts();

@@ -1,13 +1,13 @@
 #[cfg(windows)]
-mod pipe;
-#[cfg(windows)]
-mod defaults;
+mod app;
 #[cfg(windows)]
 mod config;
 #[cfg(windows)]
-mod app;
+mod defaults;
 #[cfg(windows)]
 mod handles;
+#[cfg(windows)]
+mod pipe;
 #[cfg(windows)]
 mod sample_win;
 #[cfg(windows)]
