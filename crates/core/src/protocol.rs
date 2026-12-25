@@ -15,6 +15,8 @@ pub enum Request {
     SetIndex(String),
     GetTop,
     SetSensitivity(Sensitivity),
+    /// Whether the admin chose silent updates, asked before downloading anything.
+    SilentUpdates,
     /// Install a downloaded package; the service verifies it first.
     Update {
         package: String,
@@ -27,6 +29,7 @@ pub enum Request {
 pub enum Response {
     Alerts(Vec<Alert>),
     Text(Option<String>),
+    Flag(bool),
     Top(Vec<(AppKey, u64)>),
     Ok,
     Error(String),

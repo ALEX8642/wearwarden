@@ -1,5 +1,6 @@
 pub mod day;
 pub mod engine;
+pub mod guard;
 pub mod index;
 pub mod paths;
 pub mod present;

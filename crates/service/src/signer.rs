@@ -5,10 +5,45 @@ use windows_sys::Win32::Security::{
     Cryptography::{Catalog::*, CertGetNameStringW, CERT_NAME_SIMPLE_DISPLAY_TYPE},
     WinTrust::*,
 };
+use windows_sys::Win32::Storage::FileSystem::{
+    GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO,
+};
 
 /// Who signed this program, only if the signature is valid.
 pub fn publisher(exe: &Path) -> Option<String> {
     embedded(exe).or_else(|| catalog(exe))
+}
+
+/// The file's version number, such as 1.2.3.4.
+pub fn version(path: &Path) -> Option<String> {
+    let path = wide(path);
+    unsafe {
+        let size = GetFileVersionInfoSizeW(path.as_ptr(), ptr::null_mut());
+        if size == 0 {
+            return None;
+        }
+        let mut data = vec![0u32; (size as usize).div_ceil(4)];
+        if GetFileVersionInfoW(path.as_ptr(), 0, size, data.as_mut_ptr().cast()) == 0 {
+            return None;
+        }
+        let mut info: *mut std::ffi::c_void = ptr::null_mut();
+        let mut length = 0;
+        let root = wide("\\");
+        if VerQueryValueW(data.as_ptr().cast(), root.as_ptr(), &mut info, &mut length) == 0
+            || (length as usize) < mem::size_of::<VS_FIXEDFILEINFO>()
+        {
+            return None;
+        }
+        let v = &*info.cast::<VS_FIXEDFILEINFO>();
+        let (high, low) = (v.dwFileVersionMS, v.dwFileVersionLS);
+        Some(format!(
+            "{}.{}.{}.{}",
+            high >> 16,
+            high & 0xffff,
+            low >> 16,
+            low & 0xffff
+        ))
+    }
 }
 
 fn embedded(path: &Path) -> Option<String> {
@@ -121,5 +156,11 @@ mod tests {
     #[test]
     fn an_unsigned_file_has_none() {
         assert_eq!(publisher(&std::env::current_exe().unwrap()), None);
+    }
+    #[test]
+    fn reads_a_version_number() {
+        let v = version(&system(r"System32\notepad.exe")).unwrap();
+        assert_eq!(v.split('.').count(), 4, "{v}");
+        assert!(v.split('.').all(|n| n.parse::<u16>().is_ok()), "{v}");
     }
 }

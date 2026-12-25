@@ -20,21 +20,28 @@ pub struct ProcSample {
 
 #[derive(Debug, Default)]
 pub struct Accumulator {
-    seen: HashMap<(u32, u64), u64>,
+    /// Per process: total at last sight, and which call that was.
+    seen: HashMap<(u32, u64), (u64, u64)>,
+    calls: u64,
 }
 
+/// Calls a process may be missing before it is forgotten.
+const REMEMBER: u64 = 60;
+
 impl Accumulator {
-    /// New bytes per app since the previous call. Processes that have gone are forgotten.
+    /// New bytes per app since the previous call.
     pub fn add(&mut self, samples: &[ProcSample]) -> HashMap<AppKey, u64> {
+        self.calls += 1;
         let mut new = HashMap::new();
-        let mut seen = HashMap::with_capacity(samples.len());
         for s in samples {
-            let key = (s.pid, s.started);
-            let before = self.seen.get(&key).copied().unwrap_or(0);
+            let before = self
+                .seen
+                .insert((s.pid, s.started), (s.written, self.calls))
+                .map_or(0, |v| v.0);
             *new.entry(s.app.clone()).or_insert(0) += s.written.saturating_sub(before);
-            seen.insert(key, s.written);
         }
-        self.seen = seen;
+        let oldest = self.calls.saturating_sub(REMEMBER);
+        self.seen.retain(|_, v| v.1 >= oldest);
         new
     }
 }
@@ -86,5 +93,12 @@ mod tests {
     fn processes_of_one_app_are_summed() {
         let mut a = Accumulator::default();
         assert_eq!(a.add(&[p(1, 1, GB), p(2, 2, GB)])[&app()], 2 * GB);
+    }
+    #[test]
+    fn a_process_missing_from_one_sample_is_not_counted_again() {
+        let mut a = Accumulator::default();
+        a.add(&[p(1, 1, 40 * GB)]);
+        a.add(&[]);
+        assert_eq!(a.add(&[p(1, 1, 41 * GB)])[&app()], GB);
     }
 }

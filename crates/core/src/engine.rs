@@ -1,6 +1,7 @@
 //! Every decision the service makes. It does no I/O of its own beyond the store, and it saves
 //! only on first install, day change, a new alert, a user action, and when told to.
 use crate::{
+    guard::redact_other_users,
     index::{parse_index, Exclusions, Index},
     paths::known_folders,
     protocol::{Request, Response},
@@ -18,6 +19,8 @@ pub const FIRST_RUN_TICKS: u32 = 60;
 const HEAVIEST: usize = 5;
 const EXCLUDED_EVERY_DAYS: u32 = 7;
 const MAX_ALERTS: usize = 50;
+/// Days of an app's own history before its "normal" is quoted.
+const TYPICAL_AFTER: usize = 7;
 const FIRST_RUN_DONE: &str = "first_run_done";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -54,6 +57,8 @@ pub struct Engine {
     alerts: Vec<Alert>,
     next_id: u64,
     versions: HashMap<AppKey, String>,
+    /// The profile folder of the user alerts are shown to.
+    profile: Option<String>,
     saves: u64,
 }
 
@@ -77,12 +82,26 @@ impl Engine {
             alerts: Vec::new(),
             next_id: 1,
             versions: HashMap::new(),
+            profile: None,
             saves: 0,
         }
     }
 
     pub fn saves(&self) -> u64 {
         self.saves
+    }
+
+    /// Start alert numbers somewhere new, so a restart does not reuse them.
+    pub fn start_ids_at(&mut self, id: u64) {
+        self.next_id = id;
+    }
+
+    pub fn set_profile(&mut self, profile: Option<String>) {
+        self.profile = profile;
+    }
+
+    pub fn needs_version(&self, app: &AppKey) -> bool {
+        !self.versions.contains_key(app)
     }
 
     pub fn set_version(&mut self, app: AppKey, version: String) {
@@ -165,7 +184,7 @@ impl Engine {
         self.alerts.retain(|a| &a.app != app);
         let id = self.next_id;
         self.next_id += 1;
-        let typical = percentile(&history, 50);
+        let typical = percentile(&history, 50).filter(|_| history.len() >= TYPICAL_AFTER);
         self.alerts.push(Alert {
             id,
             app: app.clone(),
@@ -180,24 +199,38 @@ impl Engine {
         self.save();
     }
 
+    /// Alerts as the tray's user may see them.
+    fn visible_alerts(&self) -> Vec<Alert> {
+        let mut alerts = self.alerts.clone();
+        for rewrite in alerts.iter_mut().flat_map(|a| a.rewrites.iter_mut()) {
+            rewrite.path = redact_other_users(&rewrite.path, self.profile.as_deref());
+        }
+        alerts
+    }
+
     pub fn save(&mut self) {
-        if self.store.mark_running(self.day).is_err() {
+        let (day, unsaved, first_run_done) = (self.day, &self.unsaved, self.first_run_done);
+        let saved = self.store.atomically(|store| {
+            store.mark_running(day)?;
+            for (app, bytes) in unsaved {
+                store.add_day(app, day, *bytes)?;
+            }
+            if first_run_done {
+                store.set_flag(FIRST_RUN_DONE)?;
+            }
+            Ok(())
+        });
+        // Anything that fails to save stays in memory for next time.
+        if saved.is_err() {
             return;
         }
-        let day = self.day;
-        let store = &self.store;
-        // Anything that fails to save stays in memory for next time.
-        self.unsaved
-            .retain(|app, bytes| store.add_day(app, day, *bytes).is_err());
-        if self.first_run_done {
-            let _ = self.store.set_flag(FIRST_RUN_DONE);
-        }
+        self.unsaved.clear();
         self.saves += 1;
     }
 
     pub fn handle(&mut self, request: Request, day: u32) -> Response {
         match request {
-            Request::GetAlerts => Response::Alerts(self.alerts.clone()),
+            Request::GetAlerts => Response::Alerts(self.visible_alerts()),
             Request::Expected(id) => self.answer(id, |store, a| {
                 store.set_expected(&a.app, a.today, !a.rewrites.is_empty())
             }),
@@ -219,7 +252,9 @@ impl Engine {
                 Err(e) => Response::Error(format!("{e:?}")),
             },
             Request::GetTop => Response::Top(self.top(day.saturating_sub(6))),
-            Request::Update { .. } => Response::Error("handled by the service".into()),
+            Request::Update { .. } | Request::SilentUpdates => {
+                Response::Error("handled by the service".into())
+            }
             Request::SetSensitivity(s) => {
                 self.sensitivity = s;
                 Response::Ok
@@ -546,5 +581,58 @@ mod tests {
             panic!()
         };
         assert_eq!(top, vec![(app("b.exe"), 9), (app("a.exe"), 5)]);
+    }
+    /// One day on which the app writes `bytes`.
+    fn day_of(e: &mut Engine, day: u32, total: &mut u64, bytes: u64) -> Vec<Inspect> {
+        *total += bytes;
+        e.tick(day, &[p(1, "a.exe", *total)])
+    }
+    #[test]
+    fn an_app_that_rarely_runs_is_not_compared_to_zero() {
+        let mut e = engine();
+        let mut total = 0;
+        day_of(&mut e, 1, &mut total, 0);
+        day_of(&mut e, 1, &mut total, 3 * GB);
+        for day in 2..20 {
+            e.tick(day, &[]);
+            e.save();
+        }
+        assert!(day_of(&mut e, 20, &mut total, 3 * GB).is_empty());
+    }
+    #[test]
+    fn typical_waits_for_seven_days_of_the_app() {
+        let mut e = engine();
+        let mut total = 0;
+        day_of(&mut e, 1, &mut total, 0);
+        for day in 1..4 {
+            day_of(&mut e, day, &mut total, GB / 10);
+        }
+        day_of(&mut e, 4, &mut total, 60 * GB);
+        e.inspected(&app("a.exe"), vec![]);
+        assert_eq!(alerts(&mut e)[0].typical, None);
+    }
+    #[test]
+    fn alert_ids_do_not_repeat_after_a_restart() {
+        let mut e = engine();
+        e.start_ids_at(5_000);
+        spike(&mut e, 60 * GB);
+        e.inspected(&app("a.exe"), vec![]);
+        assert_eq!(alerts(&mut e)[0].id, 5_000);
+    }
+    #[test]
+    fn alerts_hide_other_users_paths() {
+        let mut e = engine();
+        e.set_profile(Some(r"C:\Users\me".into()));
+        spike(&mut e, 60 * GB);
+        let theirs = FileEvent::Write {
+            path: r"C:\Users\them\secret\x.db".into(),
+            bytes: GB,
+            end_offset: 9,
+        };
+        e.inspected(&app("a.exe"), vec![theirs]);
+        assert_eq!(
+            alerts(&mut e)[0].rewrites[0].path,
+            r"C:\Users\(another user)\x.db"
+        );
     }
 }

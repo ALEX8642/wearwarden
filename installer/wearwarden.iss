@@ -41,11 +41,11 @@ Filename: "{sys}\sc.exe"; Parameters: "delete WearWarden"; Flags: runhidden; Run
 Filename: "{sys}\logman.exe"; Parameters: "stop wearwarden-inspect -ets"; Flags: runhidden; RunOnceId: "trace"
 
 [Code]
-procedure Run(const Program_, Params: String);
+function Run(const Program_, Params: String): Boolean;
 var Code: Integer;
 begin
-  if not Exec(ExpandConstant(Program_), Params, '', SW_HIDE, ewWaitUntilTerminated, Code) then
-    Log('could not run ' + Program_);
+  Result := Exec(ExpandConstant(Program_), Params, '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+  if not Result then Log('failed: ' + Program_ + ' ' + Params);
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -60,8 +60,13 @@ var Silent, Exe: String;
 begin
   if Step <> ssPostInstall then exit;
   if WizardIsTaskSelected('silentupdates') then Silent := 'true' else Silent := 'false';
-  Run('{sys}\WindowsPowerShell\v1.0\powershell.exe',
-      '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\setup-data.ps1') + '" -SilentUpdates ' + Silent);
+  if not Run('{sys}\WindowsPowerShell\v1.0\powershell.exe',
+      '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\setup-data.ps1') + '" -SilentUpdates ' + Silent) then
+  begin
+    SuppressibleMsgBox('WearWarden could not secure its data folder, so the service was not installed.',
+      mbCriticalError, MB_OK, IDOK);
+    exit;
+  end;
   Exe := '\"' + ExpandConstant('{app}\wearwarden-service.exe') + '\"';
   Run('{sys}\sc.exe', 'create WearWarden binPath= "' + Exe + '" start= auto DisplayName= "WearWarden"');
   Run('{sys}\sc.exe', 'config WearWarden binPath= "' + Exe + '" start= auto');

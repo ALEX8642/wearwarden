@@ -35,6 +35,13 @@ impl Store {
         Ok(())
     }
 
+    /// Run several writes as one transaction.
+    pub fn atomically(&self, work: impl FnOnce(&Self) -> Result<()>) -> Result<()> {
+        let transaction = self.0.unchecked_transaction()?;
+        work(self)?;
+        transaction.commit()
+    }
+
     /// Adds to the day's total.
     pub fn add_day(&self, app: &AppKey, day: u32, bytes: u64) -> Result<()> {
         self.0.execute(
@@ -45,14 +52,12 @@ impl Store {
         Ok(())
     }
 
-    /// Daily totals before `before`, for days the service ran since the app first appeared.
+    /// Daily totals before `before`, for the days on which the app wrote anything.
     pub fn history(&self, app: &AppKey, before: u32) -> Result<Vec<u64>> {
         let mut query = self.0.prepare(
-            "SELECT IFNULL(w.bytes, 0) FROM days d
-             LEFT JOIN writes w ON w.day = d.day AND w.publisher = ?1 AND w.program = ?2
-             WHERE d.day < ?3
-               AND d.day >= (SELECT MIN(day) FROM writes WHERE publisher = ?1 AND program = ?2)
-             ORDER BY d.day",
+            "SELECT bytes FROM writes
+             WHERE publisher = ?1 AND program = ?2 AND day < ?3 AND bytes > 0
+             ORDER BY day",
         )?;
         let rows = query.query_map(params![publisher(app), app.program, before], |r| {
             r.get::<_, i64>(0)
@@ -176,7 +181,11 @@ mod tests {
         let s = store();
         run(&s, 1, Some(5));
         run(&s, 3, None);
-        assert_eq!(s.history(&app(), 4).unwrap(), vec![5, 0]);
+        assert_eq!(
+            s.history(&app(), 4).unwrap(),
+            vec![5],
+            "a day without the app says nothing about it"
+        );
     }
     #[test]
     fn days_before_an_app_appeared_are_not_its_history() {

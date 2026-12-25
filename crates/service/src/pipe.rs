@@ -85,7 +85,15 @@ pub fn serve(name: &str, user_sid: &str, mut answer: impl FnMut(Request) -> Resp
 #[cfg(test)]
 fn ask(name: &str, request: &Request) -> io::Result<Response> {
     use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
-    let mut pipe = OpenOptions::new().access_mode(CLIENT_ACCESS).open(name)?;
+    let mut tries = 0;
+    let mut pipe = loop {
+        match OpenOptions::new().access_mode(CLIENT_ACCESS).open(name) {
+            Ok(pipe) => break pipe,
+            Err(e) if tries == 20 => return Err(e),
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+        tries += 1;
+    };
     write_message(&mut pipe, request)?;
     read_message(&mut pipe)
 }

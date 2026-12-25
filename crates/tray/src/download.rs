@@ -58,6 +58,13 @@ fn newer_release() -> Option<Release> {
 /// Hand the package to the service, which installs it only if the admin chose silent updates and
 /// the signature holds.
 fn try_install(release: &Release) -> Option<()> {
+    // Ask first: there is no point writing 100 MB the service would refuse.
+    if !matches!(
+        client::ask(&Request::SilentUpdates),
+        Ok(wearwarden_core::protocol::Response::Flag(true))
+    ) {
+        return None;
+    }
     let package = std::env::temp_dir().join("wearwarden-setup.exe");
     let signature = get_bytes(release.signature.as_ref()?, 64)?;
     std::fs::write(&package, get_bytes(release.setup.as_ref()?, LARGEST_PACKAGE)?).ok()?;

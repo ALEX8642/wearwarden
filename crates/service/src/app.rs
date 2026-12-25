@@ -1,9 +1,12 @@
 //! Wires the engine to Windows: one thread owns the engine and hears from a timer, the pipe,
 //! the tracer and the service manager.
-use crate::{config, defaults, pipe, sample_win, signer, trace};
+use crate::{config, defaults, pipe, sample_win, secure, signer, trace};
 use std::{
     collections::HashMap,
     ffi::OsString,
+    fs::OpenOptions,
+    io::Read,
+    os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::{mpsc, OnceLock},
     thread,
@@ -12,6 +15,7 @@ use std::{
 use wearwarden_core::{
     day::day_number,
     engine::{Engine, Inspect},
+    guard::is_local_file_path,
     protocol::{Request, Response},
     rewrite::FileEvent,
     sample::AppKey,
@@ -24,7 +28,11 @@ use windows_service::{
     service_control_handler::{self, ServiceControlHandlerResult},
     service_dispatcher,
 };
-use windows_sys::Win32::{Foundation::SYSTEMTIME, System::SystemInformation::GetLocalTime};
+use windows_sys::Win32::{
+    Foundation::SYSTEMTIME,
+    Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, SECURITY_IDENTIFICATION},
+    System::SystemInformation::GetLocalTime,
+};
 
 const SERVICE: &str = "WearWarden";
 
@@ -85,8 +93,8 @@ fn service_main(_: Vec<OsString>) {
             let _ = control.send(Message::Stop);
             ServiceControlHandlerResult::NoError
         }
-        // Sleep, hibernate and the like: keep what is in memory.
-        ServiceControl::PowerEvent(_) => {
+        // Sleep and hibernate only: battery and charger changes are frequent.
+        ServiceControl::PowerEvent(PowerEventParam::Suspend) => {
             let _ = control.send(Message::Save);
             ServiceControlHandlerResult::NoError
         }
@@ -143,7 +151,13 @@ fn engine_loop(
     tx: mpsc::Sender<Message>,
     rx: mpsc::Receiver<Message>,
 ) -> Result<(), String> {
-    std::fs::create_dir_all(&options.data).map_err(|e| e.to_string())?;
+    if options.data == config::data_dir() {
+        // The installer makes this folder. Anything else in its place is not to be trusted.
+        secure::check_folder(&options.data)?;
+    } else {
+        // A --data folder is for testing from a console.
+        std::fs::create_dir_all(&options.data).map_err(|e| e.to_string())?;
+    }
     let config = config::load(&options.data);
     let store = Store::open(&options.data.join("history.db")).map_err(|e| e.to_string())?;
     let mut engine = Engine::new(store, defaults::exclusions());
@@ -174,6 +188,12 @@ fn engine_loop(
 
     let requests = tx.clone();
     let sid = options.user_sid.unwrap_or(config.user_sid);
+    engine.set_profile(secure::profile_of(&sid));
+    engine.start_ids_at(
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(1, |d| d.as_secs()),
+    );
     thread::spawn(move || {
         let served = pipe::serve(pipe::NAME, &sid, |request| {
             let (reply, answer) = mpsc::channel();
@@ -193,16 +213,23 @@ fn engine_loop(
     for message in rx {
         match message {
             Message::Tick => {
-                let samples: Vec<_> = sample_win::sample(&mut |p| publishers.of(p))
-                    .into_iter()
-                    .map(|(s, _)| s)
-                    .collect();
+                let found = sample_win::sample(&mut |p| publishers.of(p));
+                let (samples, paths): (Vec<_>, Vec<_>) = found.into_iter().unzip();
                 for job in engine.tick(today(), &samples) {
                     println!("inspecting {}", job.app.program);
+                    let at = samples.iter().position(|s| s.app == job.app);
+                    if let Some(at) = at.filter(|_| engine.needs_version(&job.app)) {
+                        if let Some(version) = signer::version(&paths[at]) {
+                            engine.set_version(job.app.clone(), version);
+                        }
+                    }
                     let _ = jobs.send(job);
                 }
             }
             Message::Inspected(app, events) => engine.inspected(&app, events),
+            Message::Request(Request::SilentUpdates, reply) => {
+                let _ = reply.send(Response::Flag(config.silent_updates && release_key().is_some()));
+            }
             Message::Request(
                 Request::Update {
                     package,
@@ -211,12 +238,21 @@ fn engine_loop(
                 },
                 reply,
             ) => {
-                let done = if config.silent_updates {
-                    install(&options.data, Path::new(&package), &signature, &version)
-                } else {
-                    Err("silent updates are off".into())
-                };
-                let _ = reply.send(done.map_or_else(Response::Error, |()| Response::Ok));
+                if !config.silent_updates {
+                    let _ = reply.send(Response::Error("silent updates are off".into()));
+                    continue;
+                }
+                // File work must not stall sampling.
+                let data = options.data.clone();
+                thread::spawn(move || {
+                    let done = install(&data, &package, &signature, &version);
+                    // One answer for every failure: it must not describe files the caller cannot see.
+                    let failed = |e| {
+                        eprintln!("update refused: {e}");
+                        Response::Error("update refused".into())
+                    };
+                    let _ = reply.send(done.map_or_else(failed, |()| Response::Ok));
+                });
             }
             Message::Request(request, reply) => {
                 let _ = reply.send(engine.handle(request, today()));
@@ -241,14 +277,35 @@ fn release_key() -> Option<[u8; 32]> {
     bytes.try_into().ok()
 }
 
-/// Verify a private copy, then run that copy: the original could be swapped after checking.
-fn install(data: &Path, package: &Path, signature: &[u8], version: &str) -> Result<(), String> {
+/// Read the package the tray named, without letting it point SYSTEM anywhere unexpected.
+fn read_package(package: &str) -> Result<Vec<u8>, String> {
     const LARGEST: u64 = 100_000_000;
-    let key = release_key().ok_or("this build has no release key")?;
-    if std::fs::metadata(package).map_err(|e| e.to_string())?.len() > LARGEST {
+    if !is_local_file_path(package) {
+        return Err("not a local file path".into());
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .security_qos_flags(SECURITY_IDENTIFICATION)
+        .open(package)
+        .map_err(|e| e.to_string())?;
+    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("not a plain file".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(LARGEST + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > LARGEST {
         return Err("package too large".into());
     }
-    let bytes = std::fs::read(package).map_err(|e| e.to_string())?;
+    Ok(bytes)
+}
+
+/// Verify a private copy, then run that copy: the original could be swapped after checking.
+fn install(data: &Path, package: &str, signature: &[u8], version: &str) -> Result<(), String> {
+    let key = release_key().ok_or("this build has no release key")?;
+    let bytes = read_package(package)?;
     verify_update(&bytes, signature, &key, version, env!("CARGO_PKG_VERSION"))
         .map_err(|e| format!("{e:?}"))?;
     let copy = data.join("update-setup.exe");

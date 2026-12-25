@@ -11,6 +11,8 @@ mod pipe;
 #[cfg(windows)]
 mod sample_win;
 #[cfg(windows)]
+mod secure;
+#[cfg(windows)]
 mod signer;
 #[cfg(windows)]
 mod trace;
