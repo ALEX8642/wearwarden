@@ -34,6 +34,8 @@ sensitivity levels.
       checks on `main`.
 - [ ] Test uninstall, and upgrade over an older version.
 
+- [ ] Publish `docs/known-heavy-writers.md` with any confirmed entries; link it from the owner's profile.
+
 ## 7. Beta
 A tagged release with the installer and its `.sig`. No paid code-signing certificate, so Windows
 will warn about an unknown publisher; say so in the README.
