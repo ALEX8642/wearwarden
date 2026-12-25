@@ -487,6 +487,7 @@ mod tests {
             !spike(&mut e, 30 * GB).is_empty(),
             "30 + 30 GB passes the daily cap"
         );
+        drop(e); // Windows cannot delete an open file
         std::fs::remove_file(&dir).unwrap();
     }
     #[test]
