@@ -219,6 +219,7 @@ impl Engine {
                 Err(e) => Response::Error(format!("{e:?}")),
             },
             Request::GetTop => Response::Top(self.top(day.saturating_sub(6))),
+            Request::Update { .. } => Response::Error("handled by the service".into()),
             Request::SetSensitivity(s) => {
                 self.sensitivity = s;
                 Response::Ok

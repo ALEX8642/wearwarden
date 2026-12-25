@@ -15,6 +15,12 @@ pub enum Request {
     SetIndex(String),
     GetTop,
     SetSensitivity(Sensitivity),
+    /// Install a downloaded package; the service verifies it first.
+    Update {
+        package: String,
+        signature: Vec<u8>,
+        version: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

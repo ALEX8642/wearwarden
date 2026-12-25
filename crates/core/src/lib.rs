@@ -1,6 +1,8 @@
+pub mod day;
 pub mod engine;
 pub mod index;
 pub mod paths;
+pub mod present;
 pub mod protocol;
 pub mod rewrite;
 pub mod rules;
@@ -8,3 +10,4 @@ pub mod sample;
 pub mod scrub;
 pub mod store;
 pub mod tracefilter;
+pub mod update;

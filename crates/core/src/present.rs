@@ -1,0 +1,114 @@
+//! The words and links the tray shows.
+use crate::engine::Alert;
+
+const ISSUES: &str = "https://github.com/ALEX8642/wearwarden/issues/new?title=Signature&body=";
+
+pub const SHARE_WARNING: &str = "Submitting on GitHub is public and linked to your account.";
+
+pub fn size(bytes: u64) -> String {
+    let (unit, scale) = match bytes {
+        1_000_000_000.. => ("GB", 1e9),
+        1_000_000.. => ("MB", 1e6),
+        1_000.. => ("KB", 1e3),
+        _ => ("B", 1.0),
+    };
+    let text = format!("{:.1}", bytes as f64 / scale);
+    format!("{} {unit}", text.strip_suffix(".0").unwrap_or(&text))
+}
+
+pub fn alert_sentence(alert: &Alert) -> String {
+    let mut text = format!("{} wrote {} today", alert.app.program, size(alert.today));
+    if let Some(typical) = alert.typical {
+        text += &format!("; it normally writes about {} a day", size(typical));
+    }
+    if let Some(r) = alert.rewrites.first() {
+        text += &format!(
+            ", and rewrote a {} file {} times over",
+            size(r.size),
+            r.written / r.size.max(1)
+        );
+    }
+    text + "."
+}
+
+/// A prefilled issue holding exactly `text`, and nothing else about this PC.
+pub fn share_url(text: &str) -> String {
+    let body: String = text
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect();
+    format!("{ISSUES}{body}")
+}
+
+/// Fetch at most once a day, and never when turned off.
+pub fn should_fetch(enabled: bool, last_day: Option<u32>, today: u32) -> bool {
+    enabled && last_day != Some(today)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{engine::Alert, rewrite::Rewrite, rules::Reason, sample::AppKey};
+
+    fn alert(rewrites: Vec<Rewrite>) -> Alert {
+        Alert {
+            id: 1,
+            app: AppKey {
+                publisher: Some("Acme".into()),
+                program: "a.exe".into(),
+            },
+            today: 31_000_000_000,
+            typical: Some(200_000_000),
+            reason: Some(Reason::AboveOwnNormal),
+            rewrites,
+        }
+    }
+    fn rewrite() -> Rewrite {
+        Rewrite {
+            path: r"C:\x.json".into(),
+            written: 30_000_000_000,
+            size: 40_000_000,
+        }
+    }
+
+    #[test]
+    fn alert_text_is_one_sentence() {
+        let text = alert_sentence(&alert(vec![]));
+        assert_eq!(
+            text,
+            "a.exe wrote 31 GB today; it normally writes about 200 MB a day."
+        );
+    }
+    #[test]
+    fn alert_mentions_rewriting_and_never_claims_ssd_writes() {
+        let text = alert_sentence(&alert(vec![rewrite()]));
+        assert!(text.contains("rewrote a 40 MB file 750 times over"), "{text}");
+        assert!(!text.contains("SSD"));
+        assert_eq!(text.matches(". ").count(), 0);
+    }
+    #[test]
+    fn share_url_contains_only_the_shown_text() {
+        let url = share_url("a b&c=\"d\"\n");
+        assert_eq!(
+            url,
+            "https://github.com/ALEX8642/wearwarden/issues/new?title=Signature&body=a%20b%26c%3D%22d%22%0A"
+        );
+    }
+    #[test]
+    fn download_off_makes_no_request() {
+        assert!(!should_fetch(false, None, 10));
+        assert!(should_fetch(true, None, 10));
+        assert!(!should_fetch(true, Some(10), 10));
+        assert!(should_fetch(true, Some(9), 10));
+    }
+    #[test]
+    fn sizes_read_naturally() {
+        assert_eq!(
+            (size(999), size(1_500_000), size(2_000_000_000)),
+            ("999 B".into(), "1.5 MB".into(), "2 GB".into())
+        );
+    }
+}
