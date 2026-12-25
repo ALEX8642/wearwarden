@@ -36,7 +36,8 @@ A tagged release with the installer and its `.sig`. No paid code-signing certifi
 will warn about an unknown publisher; say so in the README.
 
 ## Before beta
-- A log file for the service (errors currently go nowhere when it runs as a service).
+- Error handling, debug mode and one-click bug reports:
+  `docs/superpowers/specs/2026-12-25-error-reporting-design.md`.
 - Version shown in the tray menu and in the .exe file properties.
 - A release workflow that builds the installer; signing stays manual.
 - A screenshot in the README.
