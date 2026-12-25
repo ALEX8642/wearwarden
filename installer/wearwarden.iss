@@ -23,12 +23,14 @@ Name: "silentupdates"; Description: "Install updates automatically (signed relea
 Source: "..\target\release\wearwarden-service.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\target\release\wearwarden-tray.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "setup-data.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\assets\icon-256.png"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\WearWarden"; Filename: "{app}\wearwarden-tray.exe"; AppUserModelID: "WearWarden"
 
 [Registry]
 Root: HKLM; Subkey: "SOFTWARE\Classes\AppUserModelId\WearWarden"; ValueType: string; ValueName: "DisplayName"; ValueData: "WearWarden"; Flags: uninsdeletekey
+Root: HKLM; Subkey: "SOFTWARE\Classes\AppUserModelId\WearWarden"; ValueType: string; ValueName: "IconUri"; ValueData: "{app}\icon-256.png"
 Root: HKLM; Subkey: "SOFTWARE\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "WearWarden"; ValueData: """{app}\wearwarden-tray.exe"""; Flags: uninsdeletevalue
 
 [Run]
