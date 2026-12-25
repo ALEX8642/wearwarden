@@ -13,7 +13,12 @@ program's file writes for up to 10 minutes to see which files.
 ## What it records, and what leaves your PC
 
 - Daily write totals per program, kept 90 days, readable only by admins. File contents are never read.
-- Nothing is sent. The community list and update check are downloads you can turn off.
+- The community list and update check are downloads you can turn off.
+- Error reports are the only thing the app sends itself. Automatic ones are off unless you say yes,
+  and hold the error code, where in WearWarden's code it happened, the app version, your Windows
+  build and a count. **Report a problem** adds what you type, the app's status and, if you turned it
+  on, its debug log. None hold file paths or program names. Copies stay in
+  `%APPDATA%\WearWarden\reports`.
 - Sharing a signature is manual, one program at a time, and shows the exact text first.
   **A GitHub submission is public and linked to your account.**
 
