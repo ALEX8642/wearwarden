@@ -45,6 +45,20 @@ The first days are quiet while it learns. Uninstall it from Windows Settings lik
 - Sharing a signature is manual, one program at a time, and shows the exact text first.
   **A GitHub submission is public and linked to your account.**
 
+The whole of it: [PRIVACY.md](PRIVACY.md), which the installer also shows.
+
+## Code signing policy
+
+Releases are not code-signed yet. The plan is free code signing provided by
+[SignPath.io](https://signpath.io), with a certificate by
+[SignPath Foundation](https://signpath.org); this project has not been accepted there yet.
+
+- Committers, reviewers and approvers: [ALEX8642](https://github.com/ALEX8642). Every release is
+  approved by hand, and changes from anyone else are reviewed before they are merged.
+- Installers are built by GitHub Actions from a tag in this repository
+  ([release.yml](.github/workflows/release.yml)). The first alpha was built by hand.
+- Privacy policy: [PRIVACY.md](PRIVACY.md).
+
 ## Limits
 
 What it misses today:
@@ -77,8 +91,9 @@ On Windows, the service tests need an elevated prompt. Installer: `cargo build -
 ## Releasing
 
 Signing is done by the owner on their own machine (`crates/core/examples/release_sign.rs`).
-Build releases with `WEARWARDEN_UPDATE_KEY` set to the public key; without it, silent updates
-are refused. Attach the installer and its `.sig` to the GitHub release.
+Set the repository variable `UPDATE_KEY` to the public key; without it, silent updates are refused.
+Push a tag such as `v0.1.0-alpha.2`: GitHub builds the installer and makes a draft release. Attach
+the installer's `.sig`, read it over and publish.
 
 ## Licence
 

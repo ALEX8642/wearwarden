@@ -17,9 +17,14 @@ OutputBaseFilename=wearwarden-{#Version}-setup
 SetupIconFile=..\assets\icon.ico
 UninstallDisplayIcon={app}\wearwarden-tray.exe
 LicenseFile=..\LICENSE
+; Shown before anything is installed.
+InfoBeforeFile=..\PRIVACY.md
+VersionInfoVersion={#Version}
+VersionInfoProductName=WearWarden
 CloseApplications=yes
 
 [Tasks]
+Name: "online"; Description: "Once a day, look for updates and download the list of known programs (from GitHub)"
 Name: "silentupdates"; Description: "Install updates automatically (signed releases only)"; Flags: unchecked
 
 [Files]
@@ -36,6 +41,8 @@ Root: HKLM; Subkey: "SOFTWARE\Classes\AppUserModelId\WearWarden"; ValueType: str
 Root: HKLM; Subkey: "SOFTWARE\Classes\AppUserModelId\WearWarden"; ValueType: string; ValueName: "IconUri"; ValueData: "{app}\icon-256.png"
 Root: HKLM; Subkey: "SOFTWARE\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "WearWarden"; ValueData: """{app}\wearwarden-tray.exe"""; Flags: uninsdeletevalue
 
+Root: HKLM; Subkey: "SOFTWARE\WearWarden"; ValueType: string; ValueName: "Online"; ValueData: "{code:Online}"; Flags: uninsdeletekey
+
 [Run]
 Filename: "{app}\wearwarden-tray.exe"; Description: "Start WearWarden"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
@@ -46,6 +53,13 @@ Filename: "{sys}\sc.exe"; Parameters: "delete WearWarden"; Flags: runhidden; Run
 Filename: "{sys}\logman.exe"; Parameters: "stop wearwarden-inspect -ets"; Flags: runhidden; RunOnceId: "trace"
 
 [Code]
+{ The tray acts on "off" once for each time setup runs. }
+function Online(Param: String): String;
+begin
+  if WizardIsTaskSelected('online') then Result := 'on ' else Result := 'off ';
+  Result := Result + GetDateTimeString('yyyy-mm-dd hh:nn:ss', '-', ':');
+end;
+
 function Run(const Program_, Params: String): Boolean;
 var Code: Integer;
 begin

@@ -1,0 +1,70 @@
+# Builds the installer from a tag, on GitHub, so anyone can check where it came from. It only makes
+# a draft: the owner reads it over and publishes it.
+name: Release
+on:
+  push:
+    tags: ['v*']
+  # From a branch: builds the installer and stops there.
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2025
+    steps:
+      # No build cache here: another workflow could have put something in it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: The tag must match the version in the code
+        shell: bash
+        env:
+          REPORT_URL: ${{ vars.REPORT_URL }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          grep -q "#define Version \"$version\"" installer/wearwarden.iss || { echo "installer has another version"; exit 1; }
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            case "$GITHUB_REF_NAME" in "v$version"|"v$version"-*) ;; *) echo "tag is not $version"; exit 1;; esac
+          fi
+          [ -n "$REPORT_URL" ] || { echo "the REPORT_URL variable is not set"; exit 1; }
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+        env:
+          WEARWARDEN_REPORT_URL: ${{ vars.REPORT_URL }}
+          WEARWARDEN_UPDATE_KEY: ${{ vars.UPDATE_KEY }}
+      - run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\wearwarden.iss; exit $LASTEXITCODE'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer
+          path: target/installer/*-setup.exe
+          if-no-files-found: error
+
+  # Apart from the build, so that no code from a dependency runs with these permissions.
+  draft:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installer
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: '*-setup.exe'
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          setup=$(ls *-setup.exe)
+          {
+            echo "SHA-256 of \`$setup\`: \`$(sha256sum "$setup" | cut -d' ' -f1 | tr a-f A-F)\`"
+            echo
+            echo "Built by GitHub from this tag. To check: \`gh attestation verify $setup -R $GH_REPO\`"
+          } > notes.md
+          case "$GITHUB_REF_NAME" in *-*) pre=--prerelease;; *) pre=;; esac
+          gh release create "$GITHUB_REF_NAME" "$setup" --draft $pre --verify-tag \
+            --title "WearWarden ${GITHUB_REF_NAME#v}" --generate-notes --notes-file notes.md

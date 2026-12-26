@@ -1,0 +1,27 @@
+# Privacy
+
+WearWarden has no accounts, ads or usage tracking. What it learns about your PC stays on your PC. It never reads what is inside your files.
+
+## Kept on your PC
+
+- How much each program wrote each day, for 90 days, and alerts you have not answered, with the paths of the files they name. Only administrators can read it.
+- Your settings and copies of any error reports, in %APPDATA%\WearWarden.
+
+Uninstalling asks whether to delete the history. Delete %APPDATA%\WearWarden yourself if you want that gone too.
+
+## Sent from your PC
+
+Looking for updates and downloading the list of known programs. Once a day, from GitHub. It sends nothing about you or your PC beyond what any download does: your IP address and the name "wearwarden". You can turn this off during installation or later in the tray menu, under Settings.
+
+Error reports. Automatic ones are off unless you say yes when the app asks. They hold an error code, where in WearWarden's code it happened, the app version, your Windows build and a count. "Report a problem" sends only when you press Send, and adds what you type, whether each part of the app is working, and its debug log if you turned that on. "See what's sent" shows all of it. The app adds no file paths or program names, so leave out anything private when you type.
+
+Reports go through a relay run by the maintainer on Cloudflare, which uses your IP address to limit floods and does not put it in the report. They are stored on GitHub in a private list only the maintainer reads.
+
+Sharing a program with other users. Only when you choose it, one program at a time. It opens a GitHub page with the text filled in, and nothing is sent until you submit it there. What you submit is public and linked to your GitHub account.
+
+## Others involved
+
+- GitHub: https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement
+- Cloudflare: https://www.cloudflare.com/privacypolicy/
+
+Questions: https://github.com/ALEX8642/wearwarden/issues

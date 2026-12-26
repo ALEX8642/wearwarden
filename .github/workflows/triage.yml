@@ -13,7 +13,8 @@ env:
   REPORTS: ${{ github.repository }}-reports
 jobs:
   pick:
-    # Off until the owner has added the secrets and set this variable.
+    # Off until the owner has added the secrets and set this variable. Say so in PRIVACY.md first:
+    # it hands reports to another company.
     if: vars.TRIAGE == 'on'
     runs-on: ubuntu-latest
     outputs:
