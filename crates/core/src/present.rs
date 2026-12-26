@@ -203,6 +203,13 @@ pub fn preview_text(body: &[u8]) -> String {
     out.join("\n")
 }
 
+/// Whether the installer was just run with its "connect once a day" box unticked. `now` is what it
+/// left behind, "on" or "off" and when; `seen` is what it had left the last time this was asked.
+/// A ticked box changes nothing, so an upgrade never undoes a choice made in the tray.
+pub fn setup_said_offline(now: Option<&str>, seen: &str) -> bool {
+    now.is_some_and(|now| now.starts_with("off") && now != seen)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -351,5 +358,18 @@ mod tests {
     #[test]
     fn large_totals_are_in_terabytes() {
         assert_eq!(size(7_300_000_000_000), "7.3 TB");
+    }
+    #[test]
+    fn an_unticked_box_in_the_installer_counts_once() {
+        let first = Some("off 2026-12-26 10:00:00");
+        assert!(setup_said_offline(first, ""));
+        // Turned on in the tray since: starting again must not turn it off.
+        assert!(!setup_said_offline(first, "off 2026-12-26 10:00:00"));
+        assert!(setup_said_offline(
+            Some("off 2026-12-27 09:00:00"),
+            "off 2026-12-26 10:00:00"
+        ));
+        assert!(!setup_said_offline(Some("on 2026-12-26 10:00:00"), ""));
+        assert!(!setup_said_offline(None, ""));
     }
 }
