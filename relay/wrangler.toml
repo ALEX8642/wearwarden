@@ -1,0 +1,25 @@
+name = "wearwarden-reports"
+main = "relay.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+# owner/name of the private repository that receives reports
+REPO = "ALEX8642/wearwarden-reports"
+
+# 5 requests a minute from one address
+[[ratelimits]]
+name = "LIMIT"
+namespace_id = "1001"
+[ratelimits.simple]
+limit = 5
+period = 60
+
+# 20 a minute from everyone: at 3 GitHub calls each, under its 5,000 an hour
+[[ratelimits]]
+name = "LIMIT_ALL"
+namespace_id = "1002"
+[ratelimits.simple]
+limit = 20
+period = 60
+
+# The token is a secret, set once with: npx wrangler secret put GITHUB_TOKEN
