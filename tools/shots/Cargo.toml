@@ -15,7 +15,7 @@ png = "0.18"
 tauri-winrt-notification = "0.9"
 tray-icon = "0.29"
 ureq = "3"
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Wdk_System_SystemServices",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
