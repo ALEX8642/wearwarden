@@ -6,6 +6,9 @@ AppId={{6B0C2F1E-6C3A-4C1B-9A52-7D0D2B5E9A41}
 AppName=WearWarden
 AppVersion={#Version}
 DefaultDirName={autopf}\WearWarden
+; The service runs as SYSTEM, so its program must be where only admins can change it.
+DisableDirPage=yes
+UsePreviousAppDir=no
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible

@@ -81,22 +81,11 @@ pub fn serve(name: &str, user_sid: &str, mut answer: impl FnMut(Request) -> Resp
     }
 }
 
-/// The client side, as the tray does it.
+/// The tray's own client, so these tests cover both ends.
 #[cfg(test)]
-fn ask(name: &str, request: &Request) -> io::Result<Response> {
-    use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
-    let mut tries = 0;
-    let mut pipe = loop {
-        match OpenOptions::new().access_mode(CLIENT_ACCESS).open(name) {
-            Ok(pipe) => break pipe,
-            Err(e) if tries == 20 => return Err(e),
-            Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
-        }
-        tries += 1;
-    };
-    write_message(&mut pipe, request)?;
-    read_message(&mut pipe)
-}
+#[path = "../../tray/src/client.rs"]
+#[allow(dead_code)]
+mod client;
 
 #[cfg(test)]
 mod tests {
@@ -110,7 +99,7 @@ mod tests {
         thread::spawn(move || serve(&server, "", |r| Response::Error(format!("{r:?}"))).unwrap());
         thread::sleep(Duration::from_millis(300));
         for id in [1, 2] {
-            let reply = ask(&name, &Request::Snooze(id)).unwrap();
+            let reply = client::ask_at(&name, &Request::Snooze(id)).unwrap();
             assert_eq!(reply, Response::Error(format!("Snooze({id})")));
         }
     }
@@ -121,5 +110,63 @@ mod tests {
             "D:P(A;;GA;;;SY)(A;;GA;;;BA)"
         );
         assert!(security_descriptor("S-1-5-21-7").ends_with("(A;;0x12019b;;;S-1-5-21-7)"));
+    }
+    /// A pipe any program could make: owned by the user running it.
+    fn squat(name: &str) -> Handle {
+        let who = std::process::Command::new("whoami")
+            .args(["/user", "/fo", "csv", "/nh"])
+            .output()
+            .unwrap();
+        let who = String::from_utf8_lossy(&who.stdout).into_owned();
+        let sid = who.trim().trim_matches('"').rsplit('"').next().unwrap();
+        unsafe {
+            let mut descriptor = ptr::null_mut();
+            let sddl = wide(format!("O:{sid}D:P(A;;GA;;;WD)"));
+            let ok = ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                ptr::null_mut(),
+            );
+            assert_ne!(ok, 0, "{sid}");
+            let attributes = SECURITY_ATTRIBUTES {
+                nLength: mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: descriptor,
+                bInheritHandle: 0,
+            };
+            let pipe = CreateNamedPipeW(
+                wide(name).as_ptr(),
+                PIPE_ACCESS_DUPLEX,
+                PIPE_TYPE_BYTE | PIPE_WAIT,
+                1,
+                65536,
+                65536,
+                0,
+                &attributes,
+            );
+            LocalFree(descriptor);
+            Handle::new(pipe).unwrap()
+        }
+    }
+    #[test]
+    fn the_tray_tells_a_strangers_pipe_nothing() {
+        let name = format!(r"\\.\pipe\wearwarden-squat-{}", std::process::id());
+        let pipe = squat(&name);
+        let asked = thread::spawn(move || client::ask_at(&name, &Request::GetTop));
+        thread::sleep(Duration::from_secs(1));
+        let mut waiting = 0;
+        unsafe {
+            PeekNamedPipe(
+                pipe.0,
+                ptr::null_mut(),
+                0,
+                ptr::null_mut(),
+                &mut waiting,
+                ptr::null_mut(),
+            );
+        }
+        drop(pipe);
+        let error = asked.join().unwrap().unwrap_err();
+        assert_eq!((waiting, error.kind()), (0, io::ErrorKind::PermissionDenied));
     }
 }
