@@ -11,6 +11,8 @@ mod handles;
 #[cfg(windows)]
 mod pipe;
 #[cfg(windows)]
+mod prepare;
+#[cfg(windows)]
 mod sample_win;
 #[cfg(windows)]
 mod secure;

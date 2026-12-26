@@ -30,11 +30,14 @@ Name: "silentupdates"; Description: "Install updates automatically (signed relea
 [Files]
 Source: "..\target\release\wearwarden-service.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\target\release\wearwarden-tray.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "setup-data.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\icon-256.png"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\WearWarden"; Filename: "{app}\wearwarden-tray.exe"; AppUserModelID: "WearWarden"
+
+[InstallDelete]
+; Older versions did this part with a script.
+Type: files; Name: "{app}\setup-data.ps1"
 
 [Registry]
 Root: HKLM; Subkey: "SOFTWARE\Classes\AppUserModelId\WearWarden"; ValueType: string; ValueName: "DisplayName"; ValueData: "WearWarden"; Flags: uninsdeletekey
@@ -48,7 +51,6 @@ Filename: "{app}\wearwarden-tray.exe"; Description: "Start WearWarden"; Flags: n
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM wearwarden-tray.exe"; Flags: runhidden; RunOnceId: "tray"
-Filename: "{sys}\sc.exe"; Parameters: "stop WearWarden"; Flags: runhidden; RunOnceId: "stop"
 Filename: "{sys}\sc.exe"; Parameters: "delete WearWarden"; Flags: runhidden; RunOnceId: "delete"
 Filename: "{sys}\logman.exe"; Parameters: "stop wearwarden-inspect -ets"; Flags: runhidden; RunOnceId: "trace"
 
@@ -67,10 +69,15 @@ begin
   if not Result then Log('failed: ' + Program_ + ' ' + Params);
 end;
 
+{ "net stop" waits until the service has stopped; "sc stop" only asks. }
+procedure StopService;
+begin
+  if Run('{sys}\net.exe', 'stop WearWarden') then Sleep(1000);
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  Run('{sys}\sc.exe', 'stop WearWarden');
-  Sleep(2000);
+  StopService;
   Result := '';
 end;
 
@@ -78,9 +85,9 @@ procedure CurStepChanged(Step: TSetupStep);
 var Silent, Exe: String;
 begin
   if Step <> ssPostInstall then exit;
-  if WizardIsTaskSelected('silentupdates') then Silent := 'true' else Silent := 'false';
-  if not Run('{sys}\WindowsPowerShell\v1.0\powershell.exe',
-      '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\setup-data.ps1') + '" -SilentUpdates ' + Silent) then
+  if WizardIsTaskSelected('silentupdates') then Silent := ' --silent-updates' else Silent := '';
+  if not Run('{app}\wearwarden-service.exe',
+      '--prepare --data "' + ExpandConstant('{commonappdata}\WearWarden') + '"' + Silent) then
   begin
     SuppressibleMsgBox('WearWarden could not secure its data folder, so the service was not installed.',
       mbCriticalError, MB_OK, IDOK);
@@ -95,6 +102,7 @@ end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 begin
+  if Step = usUninstall then StopService;
   if (Step = usPostUninstall) and not UninstallSilent then
     if MsgBox('Also delete WearWarden''s recorded history?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
       DelTree(ExpandConstant('{commonappdata}\WearWarden'), True, True, True);

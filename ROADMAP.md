@@ -49,6 +49,8 @@ If not, Windows warns about an unknown publisher; the README says so.
 ## Before beta
 - Error handling, debug mode and one-click bug reports:
   `docs/superpowers/specs/2026-12-25-error-reporting-design.md`.
+- A winget package, so `winget install` works. It takes unsigned installers and checks their SHA-256;
+  each version goes through Microsoft's review.
 - Free code signing from [SignPath Foundation](https://signpath.org/terms). Left:
   a release built by the release workflow, two-factor login, and the application. Windows would show
   SignPath Foundation as the publisher.
