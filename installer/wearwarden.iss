@@ -30,11 +30,14 @@ Name: "silentupdates"; Description: "Install updates automatically (signed relea
 [Files]
 Source: "..\target\release\wearwarden-service.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\target\release\wearwarden-tray.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "setup-data.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\icon-256.png"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\WearWarden"; Filename: "{app}\wearwarden-tray.exe"; AppUserModelID: "WearWarden"
+
+[InstallDelete]
+; Older versions did this part with a script.
+Type: files; Name: "{app}\setup-data.ps1"
 
 [Registry]
 Root: HKLM; Subkey: "SOFTWARE\Classes\AppUserModelId\WearWarden"; ValueType: string; ValueName: "DisplayName"; ValueData: "WearWarden"; Flags: uninsdeletekey
@@ -82,9 +85,9 @@ procedure CurStepChanged(Step: TSetupStep);
 var Silent, Exe: String;
 begin
   if Step <> ssPostInstall then exit;
-  if WizardIsTaskSelected('silentupdates') then Silent := 'true' else Silent := 'false';
-  if not Run('{sys}\WindowsPowerShell\v1.0\powershell.exe',
-      '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\setup-data.ps1') + '" -SilentUpdates ' + Silent) then
+  if WizardIsTaskSelected('silentupdates') then Silent := ' --silent-updates' else Silent := '';
+  if not Run('{app}\wearwarden-service.exe',
+      '--prepare --data "' + ExpandConstant('{commonappdata}\WearWarden') + '"' + Silent) then
   begin
     SuppressibleMsgBox('WearWarden could not secure its data folder, so the service was not installed.',
       mbCriticalError, MB_OK, IDOK);

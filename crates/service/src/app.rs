@@ -1,6 +1,6 @@
 //! Wires the engine to Windows: one thread owns the engine and hears from a timer, the pipe,
 //! the tracer and the service manager.
-use crate::{config, defaults, drive_win, pipe, sample_win, secure, signer, trace};
+use crate::{config, defaults, drive_win, pipe, prepare, sample_win, secure, signer, trace};
 use std::{
     collections::HashMap,
     ffi::OsString,
@@ -73,6 +73,10 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
                 signer::publisher(Path::new(path)).unwrap_or_else(|| "(unsigned)".into())
             );
             Ok(())
+        }
+        Some("--prepare") => {
+            let silent_updates = args.iter().any(|a| a == "--silent-updates");
+            prepare::prepare(&options(&args).data, silent_updates)
         }
         Some("--console") => {
             let (tx, rx) = mpsc::channel();
