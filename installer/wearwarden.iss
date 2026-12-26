@@ -48,7 +48,6 @@ Filename: "{app}\wearwarden-tray.exe"; Description: "Start WearWarden"; Flags: n
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM wearwarden-tray.exe"; Flags: runhidden; RunOnceId: "tray"
-Filename: "{sys}\sc.exe"; Parameters: "stop WearWarden"; Flags: runhidden; RunOnceId: "stop"
 Filename: "{sys}\sc.exe"; Parameters: "delete WearWarden"; Flags: runhidden; RunOnceId: "delete"
 Filename: "{sys}\logman.exe"; Parameters: "stop wearwarden-inspect -ets"; Flags: runhidden; RunOnceId: "trace"
 
@@ -67,10 +66,15 @@ begin
   if not Result then Log('failed: ' + Program_ + ' ' + Params);
 end;
 
+{ "net stop" waits until the service has stopped; "sc stop" only asks. }
+procedure StopService;
+begin
+  if Run('{sys}\net.exe', 'stop WearWarden') then Sleep(1000);
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  Run('{sys}\sc.exe', 'stop WearWarden');
-  Sleep(2000);
+  StopService;
   Result := '';
 end;
 
@@ -95,6 +99,7 @@ end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 begin
+  if Step = usUninstall then StopService;
   if (Step = usPostUninstall) and not UninstallSilent then
     if MsgBox('Also delete WearWarden''s recorded history?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
       DelTree(ExpandConstant('{commonappdata}\WearWarden'), True, True, True);
