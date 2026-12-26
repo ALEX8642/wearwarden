@@ -10,6 +10,7 @@
 - Privacy policy shown by the installer, which can also turn off the daily download.
 - Releases built by GitHub, with proof of where they came from.
 - Installer with a data folder limited to administrators and SYSTEM.
+- The Start menu entry is optional.
 - The installer no longer runs PowerShell, and uninstalling waits for the service so nothing is left behind.
 - Unanswered alerts and your choices survive a restart; a trace that ends after midnight still alerts.
 - The tray talks only to a pipe made by an administrator or SYSTEM.

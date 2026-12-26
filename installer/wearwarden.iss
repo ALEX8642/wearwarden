@@ -24,6 +24,7 @@ VersionInfoProductName=WearWarden
 CloseApplications=yes
 
 [Tasks]
+Name: "startmenu"; Description: "Add WearWarden to the Start menu"
 Name: "online"; Description: "Once a day, look for updates and download the list of known programs (from GitHub)"
 Name: "silentupdates"; Description: "Install updates automatically (signed releases only)"; Flags: unchecked
 
@@ -33,11 +34,13 @@ Source: "..\target\release\wearwarden-tray.exe"; DestDir: "{app}"; Flags: ignore
 Source: "..\assets\icon-256.png"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\WearWarden"; Filename: "{app}\wearwarden-tray.exe"; AppUserModelID: "WearWarden"
+Name: "{autoprograms}\WearWarden"; Filename: "{app}\wearwarden-tray.exe"; AppUserModelID: "WearWarden"; Tasks: startmenu
 
 [InstallDelete]
 ; Older versions did this part with a script.
 Type: files; Name: "{app}\setup-data.ps1"
+; Unticked when installing over a version that added it.
+Type: files; Name: "{autoprograms}\WearWarden.lnk"; Tasks: not startmenu
 
 [Registry]
 Root: HKLM; Subkey: "SOFTWARE\Classes\AppUserModelId\WearWarden"; ValueType: string; ValueName: "DisplayName"; ValueData: "WearWarden"; Flags: uninsdeletekey
