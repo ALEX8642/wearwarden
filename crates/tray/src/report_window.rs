@@ -50,7 +50,6 @@ pub fn show() {
         RegisterClassW(&info); // fails harmlessly the second time
 
         let dpi = GetDpiForSystem();
-        let at = |v: i32| v * dpi as i32 / 96;
         let mut metrics: NONCLIENTMETRICSW = mem::zeroed();
         metrics.cbSize = mem::size_of::<NONCLIENTMETRICSW>() as u32;
         SystemParametersInfoForDpi(
@@ -61,6 +60,9 @@ pub fn show() {
             dpi,
         );
         let font = CreateFontIndirectW(&metrics.lfMessageFont);
+        // Sizes are for a 12 pixel font. The real one grows with the display's scaling and with the
+        // user's own text size.
+        let at = |v: i32| v * metrics.lfMessageFont.lfHeight.abs().max(12) / 12;
 
         let (width, height) = (at(440), at(280));
         let window = CreateWindowExW(

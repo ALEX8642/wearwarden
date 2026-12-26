@@ -1,5 +1,5 @@
 //! The tray icon, its menu, and a timer that looks for new alerts.
-use crate::{client, dialog, download, report_window, send, settings, system};
+use crate::{about, client, dialog, download, report_window, send, settings, system};
 use std::{
     collections::HashSet,
     mem, ptr,
@@ -150,6 +150,7 @@ pub fn run() {
     let debug = CheckMenuItem::new("Debug logging (24 hours)", true, false, None);
     let auto_reports = CheckMenuItem::new("Send error reports automatically", true, false, None);
     let report = MenuItem::new("Report a problem\u{2026}", true, None);
+    let about = MenuItem::new("About WearWarden", true, None);
     let quit = MenuItem::new("Quit", true, None);
     let menu = Menu::new();
     let built = levels
@@ -170,6 +171,7 @@ pub fn run() {
                 &debug,
                 &auto_reports,
                 &report,
+                &about,
                 &PredefinedMenuItem::separator(),
                 &quit,
             ])
@@ -251,6 +253,8 @@ pub fn run() {
             show_status();
         } else if id == report.id() {
             report_window::show();
+        } else if id == about.id() {
+            about::show();
         } else if id == debug.id() {
             let on = debug.is_checked();
             debug_until = on.then(|| Instant::now() + Duration::from_secs(86_400));
