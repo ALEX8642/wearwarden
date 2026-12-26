@@ -43,13 +43,17 @@ pre-release, labelled alpha. Not signed for silent updates, and not announced in
 Done when: a tester outside the owner's network has installed it and a report from them arrived.
 
 ## 7. Beta
-A tagged release with the installer and its `.sig`. No paid code-signing certificate, so Windows
-will warn about an unknown publisher; say so in the README.
+A tagged release with the installer and its `.sig`, code-signed if SignPath accepts the project.
+If not, Windows warns about an unknown publisher; the README says so.
 
 ## Before beta
 - Error handling, debug mode and one-click bug reports:
   `docs/superpowers/specs/2026-12-25-error-reporting-design.md`.
-- A release workflow that builds the installer; signing stays manual.
+- A release workflow that builds the installer on GitHub; signing updates stays manual.
+- Free code signing from [SignPath Foundation](https://signpath.org/terms). Needs: a published release,
+  the workflow above, a privacy policy shown by the installer, a "Code signing policy" section in the
+  README, name and version details on every program, and two-factor login. Windows would show
+  SignPath Foundation as the publisher.
 
 - Watch every write (cheaply), and judge waste rather than volume; the README's "What it misses
   today" is the reason.
