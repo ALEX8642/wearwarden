@@ -33,6 +33,55 @@ pub fn alert_sentence(alert: &Alert) -> String {
     text + "."
 }
 
+/// An alert as its window lays it out.
+#[derive(Debug, PartialEq)]
+pub struct AlertText {
+    pub heading: String,
+    pub body: String,
+    /// The full paths behind the names in `body`, or nothing.
+    pub paths: String,
+}
+
+pub fn alert_text(alert: &Alert) -> AlertText {
+    const LISTED: usize = 5;
+    let program = &alert.app.program;
+    let mut body = Vec::new();
+    // With no volume reason, the rewriting is the news and the total only context.
+    let heading = if alert.reason.is_some() {
+        format!("{program} wrote {} today", size(alert.today))
+    } else {
+        body.push(format!("It wrote {} today.", size(alert.today)));
+        format!("{program} keeps rewriting the same files")
+    };
+    if let Some(typical) = alert.typical {
+        body.push(format!("It normally writes about {} a day.", size(typical)));
+    }
+    body.push(match &alert.app.publisher {
+        Some(publisher) => format!("Publisher: {publisher}"),
+        None => "Not signed, so its publisher is unknown.".into(),
+    });
+    if !alert.rewrites.is_empty() {
+        body.push("\nWritten over and over in the few minutes it was watched:".into());
+    }
+    for r in alert.rewrites.iter().take(LISTED) {
+        let name = r.path.rsplit('\\').next().unwrap_or(&r.path);
+        body.push(format!(
+            "  \u{2022}  {name}: {} into a {} file",
+            size(r.written),
+            size(r.size)
+        ));
+    }
+    if let Some(more @ 1..) = alert.rewrites.len().checked_sub(LISTED) {
+        body.push(format!("  \u{2022}  and {more} more"));
+    }
+    let paths: Vec<&str> = alert.rewrites.iter().map(|r| r.path.as_str()).collect();
+    AlertText {
+        heading,
+        body: body.join("\n"),
+        paths: paths.join("\n"),
+    }
+}
+
 /// A prefilled issue holding exactly `text`, and nothing else about this PC.
 pub fn share_url(text: &str) -> String {
     let body: String = text
@@ -50,23 +99,35 @@ pub fn should_fetch(enabled: bool, last_day: Option<u32>, today: u32) -> bool {
     enabled && last_day != Some(today)
 }
 
-/// What the Status window says.
-pub fn status_text(service: Option<&Status>, tray_errors: &[Entry]) -> String {
-    let line = |e: &Entry| {
-        let os = e.os_error.map_or(String::new(), |n| format!(" (error {n})"));
-        format!("\n  {}{os}, {} times", e.code.as_str(), e.count)
+/// The Status window: its heading, its text, and whether all is well.
+pub fn status_text(service: Option<&Status>, tray_errors: &[Entry]) -> (String, String, bool) {
+    let what = |name: &str| match name {
+        "sampling" => "Counting what programs write".to_string(),
+        "trace" => "Finding which files are rewritten".to_string(),
+        "pipe" => "Answering this app".to_string(),
+        other => other.to_string(),
     };
-    let mut text = match service {
+    let well = service.is_some_and(|s| s.parts.iter().all(|p| p.ok));
+    let heading = match service {
+        Some(_) if well => "Everything is working",
+        Some(_) => "Something is not working",
+        None => "The WearWarden service is not answering",
+    };
+    let mut text = Vec::new();
+    match service {
         Some(s) => {
-            let mut text = format!("Version {}", s.version);
             for part in &s.parts {
-                let state = if part.ok { "working" } else { "not working" };
-                text += &format!("\n{}: {state}", part.name);
+                let mark = if part.ok {
+                    "\u{2713}"
+                } else {
+                    "\u{2717} Not working:"
+                };
+                text.push(format!("{mark}  {}", what(&part.name)));
             }
-            text
+            text.push(format!("\nService version {}", s.version));
         }
-        None => "service: not reachable".into(),
-    };
+        None => text.push("Nothing is being watched until it runs again.".into()),
+    }
     let mut errors: Vec<&Entry> = service
         .iter()
         .flat_map(|s| &s.errors)
@@ -74,13 +135,15 @@ pub fn status_text(service: Option<&Status>, tray_errors: &[Entry]) -> String {
         .collect();
     errors.sort_by_key(|e| std::cmp::Reverse(e.last));
     if errors.is_empty() {
-        return text + "\n\nNo errors recorded.";
+        text.push("No errors recorded.".into());
+    } else {
+        text.push("\nRecent errors:".into());
     }
-    text += "\n\nRecent errors:";
     for e in errors.into_iter().take(8) {
-        text += &line(e);
+        let os = e.os_error.map_or(String::new(), |n| format!(" (error {n})"));
+        text.push(format!("  \u{2022}  {}{os}, {} times", e.code.as_str(), e.count));
     }
-    text
+    (heading.into(), text.join("\n"), well)
 }
 
 /// A report as a person reads it. Every field is shown, including any this does not know.
@@ -110,6 +173,11 @@ pub fn preview_text(body: &[u8]) -> String {
     }
     if let Some(v) = report.remove("description") {
         let words = text(&v).replace('\r', "").replace('\n', "\n  ");
+        let words = if words.trim().is_empty() {
+            "(nothing)"
+        } else {
+            &words
+        };
         out.push(format!("\nWhat you wrote:\n  {words}"));
     }
     if let Some(serde_json::Value::Array(parts)) = report.remove("parts") {
@@ -196,10 +264,13 @@ mod tests {
             }],
             debug_log: None,
         };
-        let text = status_text(Some(&status), &[]);
-        assert!(text.contains("trace: not working"));
+        let (heading, text, well) = status_text(Some(&status), &[]);
+        assert_eq!((heading.as_str(), well), ("Something is not working", false));
+        assert!(text.contains("\u{2713}  Answering this app"), "{text}");
+        assert!(text.contains("Not working:  Finding which files"), "{text}");
         assert!(text.contains("trace (error 5), 3 times"));
-        assert!(status_text(None, &[]).contains("service: not reachable"));
+        let (heading, _, well) = status_text(None, &[]);
+        assert!(heading.contains("not answering") && !well);
     }
     use crate::{engine::Alert, rewrite::Rewrite, rules::Reason, sample::AppKey};
 
@@ -240,6 +311,20 @@ mod tests {
         assert!(text.contains("rewrote a 40 MB file 750 times over"), "{text}");
         assert!(!text.contains("SSD"));
         assert_eq!(text.matches(". ").count(), 0);
+    }
+    #[test]
+    fn the_alert_window_names_files_and_keeps_their_folders_apart() {
+        let text = alert_text(&alert(vec![rewrite(); 7]));
+        assert_eq!(text.heading, "a.exe wrote 31 GB today");
+        assert!(text.body.contains("normally writes about 200 MB a day"));
+        assert!(text.body.contains("x.json: 30 GB into a 40 MB file"));
+        assert!(text.body.contains("and 2 more") && !text.body.contains(r"C:\"));
+        assert_eq!(text.paths.lines().count(), 7);
+        let mut quiet = alert(vec![rewrite()]);
+        quiet.reason = None;
+        let text = alert_text(&quiet);
+        assert_eq!(text.heading, "a.exe keeps rewriting the same files");
+        assert!(!text.body.contains("more"));
     }
     #[test]
     fn share_url_contains_only_the_shown_text() {

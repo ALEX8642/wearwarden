@@ -1,5 +1,5 @@
 //! The tray icon, its menu, and a timer that looks for new alerts.
-use crate::{about, client, dialog, download, report_window, send, settings, system};
+use crate::{about, client, dialog, download, report_window, send, settings, system, top_window};
 use std::{
     collections::HashSet,
     mem, ptr,
@@ -14,7 +14,7 @@ use tray_icon::{
 use wearwarden_core::{
     diag::Code,
     engine::Alert,
-    present::{size, status_text},
+    present::status_text,
     protocol::{Request, Response},
     recorder,
     rules::Sensitivity,
@@ -78,44 +78,39 @@ fn list_excluded(menu: &Submenu, items: &mut Vec<(AppKey, CheckMenuItem)>) {
     }
 }
 
-fn show_top() {
-    let text = match ask(Request::GetTop) {
-        Some(Response::Top(top)) if !top.is_empty() => top
-            .iter()
-            .map(|(app, bytes)| format!("{}    {}", size(*bytes), app.program))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        Some(_) => "Nothing recorded yet.".into(),
-        None => return unreachable_service(),
-    };
-    dialog::info(&format!("Most written in the last 7 days\n\n{text}"));
+pub fn show_top() {
+    match ask(Request::GetTop) {
+        Some(Response::Top(top)) => top_window::show(&top),
+        _ => show_status(),
+    }
 }
 
-fn unreachable_service() {
-    let question = "The WearWarden service is not responding.\n\nReport this problem?";
-    if dialog::confirm(question) {
+pub fn show_status() {
+    let status = match ask(Request::GetStatus) {
+        Some(Response::Status(status)) => Some(status),
+        _ => None,
+    };
+    let (heading, text, well) = status_text(status.as_ref(), &recorder::errors());
+    if well {
+        dialog::info(&heading, &text);
+    } else if dialog::warn(&heading, &text, "Report a problem", "Close") {
         report_window::show();
     }
 }
 
-fn show_status() {
-    let Some(Response::Status(status)) = ask(Request::GetStatus) else {
-        dialog::info(&status_text(None, &recorder::errors()));
-        return unreachable_service();
-    };
-    dialog::info(&status_text(Some(&status), &recorder::errors()));
-}
-
 /// Asked once, and No is the default.
-fn ask_about_reports(shared: &Mutex<settings::Settings>) {
+pub fn ask_about_reports(shared: &Mutex<settings::Settings>) {
     let Ok(mut s) = shared.lock() else { return };
     if s.auto_reports.is_some() {
         return;
     }
     s.auto_reports = Some(dialog::confirm(
-        "Send error reports automatically?\n\nIf WearWarden itself fails, it can send the error \
-         code, its version and your Windows build to its developer. No file paths, program names \
-         or personal details. You can change this in the tray menu.",
+        "Send error reports automatically?",
+        "If WearWarden itself fails, it can send the error code, its version and your Windows \
+         build to its developer. No file paths, program names or personal details.\n\n\
+         You can change this in the tray menu, under Settings.",
+        "Send automatically",
+        "Don't send",
     ));
     settings::save(&s);
 }
@@ -152,24 +147,32 @@ pub fn run() {
     let report = MenuItem::new("Report a problem\u{2026}", true, None);
     let about = MenuItem::new("About WearWarden", true, None);
     let quit = MenuItem::new("Quit", true, None);
+    let settings_menu = Submenu::new("Settings", true);
     let menu = Menu::new();
     let built = levels
         .iter()
         .try_for_each(|(_, item)| sensitivity.append(item))
         .and_then(|()| {
+            settings_menu.append_items(&[
+                &sensitivity,
+                &excluded,
+                &PredefinedMenuItem::separator(),
+                &download_list,
+                &check_updates,
+                &auto_reports,
+                &debug,
+                &PredefinedMenuItem::separator(),
+                &delete,
+            ])
+        })
+        .and_then(|()| {
             menu.append_items(&[
                 &open_alerts,
                 &top,
-                &PredefinedMenuItem::separator(),
-                &sensitivity,
-                &excluded,
-                &download_list,
-                &check_updates,
-                &delete,
-                &PredefinedMenuItem::separator(),
                 &status,
-                &debug,
-                &auto_reports,
+                &PredefinedMenuItem::separator(),
+                &settings_menu,
+                &PredefinedMenuItem::separator(),
                 &report,
                 &about,
                 &PredefinedMenuItem::separator(),
@@ -231,7 +234,7 @@ pub fn run() {
         if id == open_alerts.id() {
             let found = alerts();
             if found.is_empty() {
-                dialog::info("No alerts.");
+                dialog::info("No alerts", "Nothing has been writing more than it should.");
             }
             for alert in &found {
                 dialog::alert(alert, ask, || {
@@ -246,7 +249,13 @@ pub fn run() {
         } else if id == top.id() {
             show_top();
         } else if id == delete.id() {
-            if dialog::confirm("Delete all recorded history on this PC?") {
+            if dialog::warn(
+                "Delete all recorded history?",
+                "WearWarden forgets what is normal for each program on this PC, and any open \
+                 alerts. It then needs about a week to learn it again.",
+                "Delete",
+                "Cancel",
+            ) {
                 ask(Request::DeleteHistory);
             }
         } else if id == status.id() {

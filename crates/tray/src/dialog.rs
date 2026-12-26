@@ -1,108 +1,195 @@
-//! Plain Windows dialogs: an alert with its choices, sharing, and messages.
+//! Windows' own dialogs: an alert with its choices, sharing, questions and messages.
+use crate::form::{shield, wide};
 use std::{mem, ptr};
 use wearwarden_core::{
     engine::Alert,
-    present::{alert_sentence, share_url, size, SHARE_WARNING},
+    present::{alert_text, share_url, size, SHARE_WARNING},
     protocol::{Request, Response},
 };
-use windows_sys::Win32::UI::{
-    Controls::*,
-    Shell::ShellExecuteW,
-    WindowsAndMessaging::{MessageBoxW, IDCANCEL, IDYES, MB_DEFBUTTON2, MB_ICONINFORMATION, MB_YESNO},
+use windows_sys::Win32::{
+    Foundation::{HWND, LPARAM, WPARAM},
+    UI::{Controls::*, Shell::ShellExecuteW, WindowsAndMessaging::*},
 };
 
-const TITLE: &str = "WearWarden";
 const EXPECTED: i32 = 101;
 const SNOOZE: i32 = 102;
 const SHARE: i32 = 103;
 const EXCLUDE: i32 = 104;
+const YES: i32 = 105;
+const NO: i32 = 106;
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
+#[derive(Default)]
+struct Dialog<'a> {
+    heading: &'a str,
+    text: &'a str,
+    /// Shown behind "Show folders".
+    more: &'a str,
+    footer: &'a str,
+    /// A warning sign in place of the shield.
+    warning: bool,
+    /// The first is not the default: `safe` is.
+    buttons: &'a [(i32, &'a str)],
+    safe: i32,
+    /// Buttons as a list, each with a line that explains it after a line break.
+    explained: bool,
 }
 
-pub fn info(text: &str) {
-    unsafe {
-        MessageBoxW(
-            ptr::null_mut(),
-            wide(text).as_ptr(),
-            wide(TITLE).as_ptr(),
-            MB_ICONINFORMATION,
-        )
-    };
-}
-
-/// Yes or no, with No as the safe default.
-pub fn confirm(text: &str) -> bool {
-    let flags = MB_YESNO | MB_DEFBUTTON2 | MB_ICONINFORMATION;
-    unsafe { MessageBoxW(ptr::null_mut(), wide(text).as_ptr(), wide(TITLE).as_ptr(), flags) == IDYES }
-}
-
-fn details(alert: &Alert) -> String {
-    let mut text = format!(
-        "Publisher: {}\n",
-        alert.app.publisher.as_deref().unwrap_or("not signed")
-    );
-    for r in alert.rewrites.iter().take(5) {
-        text += &format!(
-            "\n{}\n    wrote {}, file is {}",
-            r.path,
-            size(r.written),
-            size(r.size)
-        );
+unsafe extern "system" fn opened(window: HWND, event: u32, _: WPARAM, _: LPARAM, icon: isize) -> i32 {
+    if event == TDN_CREATED as u32 {
+        unsafe {
+            SendMessageW(window, WM_SETICON, ICON_SMALL as usize, icon);
+            // It answers something the user just clicked, or tells them something new.
+            SetForegroundWindow(window);
+        }
     }
-    if let Some(total) = alert.drive_total {
-        text += &format!(
-            "\n\nFor context, your system drive has written {} in its life.",
-            size(total)
-        );
+    0
+}
+
+impl Dialog<'_> {
+    /// The button chosen, or IDCANCEL if it was closed.
+    fn show(&self) -> i32 {
+        let labels: Vec<Vec<u16>> = self.buttons.iter().map(|(_, label)| wide(label)).collect();
+        let buttons: Vec<TASKDIALOG_BUTTON> = self
+            .buttons
+            .iter()
+            .zip(&labels)
+            .map(|((id, _), label)| TASKDIALOG_BUTTON {
+                nButtonID: *id,
+                pszButtonText: label.as_ptr(),
+            })
+            .collect();
+        let [title, heading, text, more, footer, show, hide] = [
+            "WearWarden",
+            self.heading,
+            self.text,
+            self.more,
+            self.footer,
+            "Show folders",
+            "Hide folders",
+        ]
+        .map(wide);
+        let mut choice = IDCANCEL;
+        unsafe {
+            let (large, small) = (
+                shield(GetSystemMetrics(SM_CXICON)),
+                shield(GetSystemMetrics(SM_CXSMICON)),
+            );
+            let mut config: TASKDIALOGCONFIG = mem::zeroed();
+            config.cbSize = mem::size_of::<TASKDIALOGCONFIG>() as u32;
+            config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_SIZE_TO_CONTENT;
+            config.pszWindowTitle = title.as_ptr();
+            config.pszMainInstruction = heading.as_ptr();
+            config.pszContent = text.as_ptr();
+            if self.warning {
+                config.Anonymous1.pszMainIcon = TD_WARNING_ICON;
+            } else {
+                config.dwFlags |= TDF_USE_HICON_MAIN;
+                config.Anonymous1.hMainIcon = large;
+            }
+            if !self.more.is_empty() {
+                config.dwFlags |= TDF_EXPAND_FOOTER_AREA;
+                config.pszExpandedInformation = more.as_ptr();
+                config.pszCollapsedControlText = show.as_ptr();
+                config.pszExpandedControlText = hide.as_ptr();
+            }
+            if !self.footer.is_empty() {
+                config.pszFooter = footer.as_ptr();
+            }
+            if self.explained {
+                config.dwFlags |= TDF_USE_COMMAND_LINKS;
+            }
+            if self.explained || buttons.is_empty() {
+                config.dwCommonButtons = TDCBF_CLOSE_BUTTON;
+            }
+            if !buttons.is_empty() {
+                config.cButtons = buttons.len() as u32;
+                config.pButtons = buttons.as_ptr();
+                config.nDefaultButton = self.safe;
+            }
+            config.pfCallback = Some(opened);
+            config.lpCallbackData = small as isize;
+            TaskDialogIndirect(&config, &mut choice, ptr::null_mut(), ptr::null_mut());
+            DestroyIcon(large);
+            DestroyIcon(small);
+        }
+        choice
     }
-    text
+}
+
+pub fn info(heading: &str, text: &str) {
+    Dialog {
+        heading,
+        text,
+        ..Default::default()
+    }
+    .show();
+}
+
+/// A question about something going wrong or being lost. `no` is the default.
+pub fn warn(heading: &str, text: &str, yes: &str, no: &str) -> bool {
+    Dialog {
+        heading,
+        text,
+        warning: true,
+        buttons: &[(YES, yes), (NO, no)],
+        safe: NO,
+        ..Default::default()
+    }
+    .show()
+        == YES
+}
+
+/// A question, with `no` as the safe default.
+pub fn confirm(heading: &str, text: &str, yes: &str, no: &str) -> bool {
+    Dialog {
+        heading,
+        text,
+        buttons: &[(YES, yes), (NO, no)],
+        safe: NO,
+        ..Default::default()
+    }
+    .show()
+        == YES
 }
 
 /// Show one alert and act on the choice.
 pub fn alert(alert: &Alert, ask: impl Fn(Request) -> Option<Response>, exclude: impl FnOnce()) {
-    let (title, heading, body) = (wide(TITLE), wide(&alert_sentence(alert)), wide(&details(alert)));
-    let labels = [
-        wide("Expected"),
-        wide("Snooze a week"),
-        wide("Share\u{2026}"),
-        wide("Don't warn about its volume"),
+    let text = alert_text(alert);
+    let mut buttons = vec![
+        (
+            EXPECTED,
+            "This is expected\nStay quiet unless it writes three times as much",
+        ),
+        (SNOOZE, "Snooze for a week"),
     ];
-    let mut buttons: Vec<TASKDIALOG_BUTTON> = [EXPECTED, SNOOZE]
-        .into_iter()
-        .zip(&labels)
-        .map(|(id, label)| TASKDIALOG_BUTTON {
-            nButtonID: id,
-            pszButtonText: label.as_ptr(),
-        })
-        .collect();
-    // Unsigned programs are never shared.
+    // Unsigned programs are never shared or excluded.
     if alert.app.publisher.is_some() {
-        buttons.push(TASKDIALOG_BUTTON {
-            nButtonID: SHARE,
-            pszButtonText: labels[2].as_ptr(),
-        });
-        buttons.push(TASKDIALOG_BUTTON {
-            nButtonID: EXCLUDE,
-            pszButtonText: labels[3].as_ptr(),
-        });
+        buttons.push((
+            EXCLUDE,
+            "Ignore how much it writes\nRewriting the same files still raises an alert",
+        ));
+        buttons.push((
+            SHARE,
+            "Share with other users\u{2026}\nShows exactly what would be sent first",
+        ));
     }
-    let mut choice = IDCANCEL;
-    unsafe {
-        let mut config: TASKDIALOGCONFIG = mem::zeroed();
-        config.cbSize = mem::size_of::<TASKDIALOGCONFIG>() as u32;
-        config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_SIZE_TO_CONTENT;
-        config.dwCommonButtons = TDCBF_CLOSE_BUTTON;
-        config.pszWindowTitle = title.as_ptr();
-        config.pszMainInstruction = heading.as_ptr();
-        config.pszContent = body.as_ptr();
-        config.cButtons = buttons.len() as u32;
-        config.pButtons = buttons.as_ptr();
-        if TaskDialogIndirect(&config, &mut choice, ptr::null_mut(), ptr::null_mut()) < 0 {
-            return;
-        }
+    let footer = alert.drive_total.map_or(String::new(), |total| {
+        format!(
+            "For scale: your system drive has written {} in its life.",
+            size(total)
+        )
+    });
+    let choice = Dialog {
+        heading: &text.heading,
+        text: &text.body,
+        more: &text.paths,
+        footer: &footer,
+        warning: true,
+        buttons: &buttons,
+        safe: IDCLOSE,
+        explained: true,
     }
+    .show();
     match choice {
         EXPECTED => drop(ask(Request::Expected(alert.id))),
         SNOOZE => drop(ask(Request::Snooze(alert.id))),
@@ -117,11 +204,19 @@ pub fn alert(alert: &Alert, ask: impl Fn(Request) -> Option<Response>, exclude: 
 
 fn share(id: u64, ask: impl Fn(Request) -> Option<Response>) {
     let Some(Response::Text(Some(text))) = ask(Request::ShareText(id)) else {
-        info("This alert cannot be shared.");
+        info(
+            "This alert cannot be shared",
+            "It is no longer open, or its program is not signed.",
+        );
         return;
     };
-    let question = format!("This is everything that will be sent:\n\n{text}\n\n{SHARE_WARNING}\n\nOpen it?");
-    if confirm(&question) {
+    let all = format!("{text}\n\n{SHARE_WARNING}");
+    if confirm(
+        "This is everything that will be sent",
+        &all,
+        "Open GitHub",
+        "Cancel",
+    ) {
         open(&share_url(&text));
     }
 }

@@ -18,7 +18,8 @@ Done when: every finding is fixed or listed here with a reason.
 ## 4. Other PCs
 Install on different hardware and compare what each records. Nothing uploads, so compare by
 exporting from each PC.
-Done when: thresholds hold on a gaming desktop and a laptop.
+One of them should be a developer's PC: compilers rewrite the same build files all day.
+Done when: thresholds hold on a gaming desktop, a laptop and a developer's PC.
 
 ## 5. Tune
 "Expected" re-alert factor (3x), false alarms from downloads and database-style rewriting,

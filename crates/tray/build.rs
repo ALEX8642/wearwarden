@@ -23,6 +23,15 @@ fn main() {
     if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
         embed_manifest::embed_manifest(embed_manifest::new_manifest("WearWarden.Tray"))
             .expect("embed manifest");
+        // The icon and version that Explorer and Task Manager show.
+        #[cfg(windows)]
+        winresource::WindowsResource::new()
+            .set_icon("../../assets/icon.ico")
+            .set("ProductName", "WearWarden")
+            .set("FileDescription", "WearWarden")
+            .compile()
+            .expect("icon");
+        println!("cargo:rerun-if-changed=../../assets/icon.ico");
     }
     println!("cargo:rerun-if-changed=build.rs");
     println!(

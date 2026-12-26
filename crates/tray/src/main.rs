@@ -11,6 +11,8 @@ mod dialog;
 #[cfg(windows)]
 mod download;
 #[cfg(windows)]
+mod form;
+#[cfg(windows)]
 mod report_window;
 #[cfg(windows)]
 mod send;
@@ -18,6 +20,8 @@ mod send;
 mod settings;
 #[cfg(windows)]
 mod system;
+#[cfg(windows)]
+mod top_window;
 
 #[cfg(windows)]
 use wearwarden_core::recorder;
