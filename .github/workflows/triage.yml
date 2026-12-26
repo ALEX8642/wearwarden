@@ -13,6 +13,8 @@ env:
   REPORTS: ${{ github.repository }}-reports
 jobs:
   pick:
+    # Off until the owner has added the secrets and set this variable.
+    if: vars.TRIAGE == 'on'
     runs-on: ubuntu-latest
     outputs:
       issue: ${{ steps.pick.outputs.issue }}

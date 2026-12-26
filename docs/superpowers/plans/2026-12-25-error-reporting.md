@@ -44,7 +44,7 @@ Tests: broken table raises a fault and no alert; failed save raises a fault.
 ### 4. Service
 Error and debug files in the data folder; panic hook; `supervise(part, work)` around pipe and trace threads;
 `running` marker for unclean stop; every `eprintln` becomes a recorded code; debug mode ends after 24 h.
-Tests (mainrig): a panicking worker is restarted then marked not working; status over the pipe.
+Tests (Windows): a panicking worker is restarted then marked not working; status over the pipe.
 
 ### 5. Tray: errors, status, debug
 Tray error file in `%APPDATA%\WearWarden`; failed downloads, saves and service calls recorded; panic hook.
@@ -65,6 +65,6 @@ Scheduled. Reads the reports repo; automatic reports always, manual ones only wi
 Read-only agent writes a patch; a separate step opens a draft PR; workflow files may not change.
 Cannot be run until the repo, secrets and `main` merge exist.
 
-### 9. On the Framework
-Build with the URL of a stand-in relay on the claude box; install; force a tray error; send both report kinds;
+### 9. On the test laptop
+Build with the URL of a stand-in relay on the local network; install; force a tray error; send both report kinds;
 restart the 48-hour soak.

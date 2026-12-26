@@ -37,6 +37,11 @@ sensitivity levels.
 
 - [ ] Publish `docs/known-heavy-writers.md` with any confirmed entries; link it from the owner's profile.
 
+## Alpha (next)
+Brought forward from phases 6 and 7 so testers have a download page: public repository and a GitHub
+pre-release, labelled alpha. Not signed for silent updates, and not announced in the app.
+Done when: a tester outside the owner's network has installed it and a report from them arrived.
+
 ## 7. Beta
 A tagged release with the installer and its `.sig`. No paid code-signing certificate, so Windows
 will warn about an unknown publisher; say so in the README.
@@ -44,9 +49,10 @@ will warn about an unknown publisher; say so in the README.
 ## Before beta
 - Error handling, debug mode and one-click bug reports:
   `docs/superpowers/specs/2026-12-25-error-reporting-design.md`.
-- Version shown in the tray menu and in the .exe file properties.
 - A release workflow that builds the installer; signing stays manual.
-- A screenshot in the README.
+
+- Watch every write (cheaply), and judge waste rather than volume; the README's "What it misses
+  today" is the reason.
 
 ## Known issues
 - The pipe has no read timeout.
