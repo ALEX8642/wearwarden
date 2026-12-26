@@ -23,15 +23,17 @@ use windows_sys::Win32::{
 
 const SESSION: &str = "wearwarden-churn";
 const KERNEL_FILE: &str = "EDD08927-9CC4-4E65-B970-C2560FB5C289";
-const KEYWORDS: u64 = 0x10 | 0x20 | 0x80 | 0x200 | 0x800;
+const KEYWORDS: u64 = 0x10 | 0x20 | 0x80 | 0x200 | 0x400 | 0x800;
 const MOST_FILES: usize = 5000;
-const MOST_NAMES: usize = 50_000;
+const MOST_NAMES: usize = 20_000;
 const RATIO: u64 = 20;
 
 struct File {
     program: String,
     written: u64,
     size: u64,
+    /// Times it was deleted or replaced: rotation and temporary files, not rewriting in place.
+    replaced: u32,
 }
 
 #[derive(Default)]
@@ -74,12 +76,17 @@ impl State {
             return;
         }
         if self.files.len() >= MOST_FILES {
-            // Forget the quieter half.
-            let mut written: Vec<u64> = self.files.values().map(|f| f.written).collect();
-            written.sort_unstable();
-            let middle = written[written.len() / 2];
+            // Forget files written about once, which is most of an update or a download, and only
+            // if that is not enough the least wasteful of the rest.
+            let waste = |f: &File| f.written.saturating_sub(f.size);
             let before = self.files.len();
-            self.files.retain(|_, f| f.written > middle);
+            self.files.retain(|_, f| waste(f) > f.size);
+            if self.files.len() > MOST_FILES / 2 {
+                let mut wasted: Vec<u64> = self.files.values().map(waste).collect();
+                wasted.sort_unstable();
+                let middle = wasted[wasted.len() / 2];
+                self.files.retain(|_, f| waste(f) > middle);
+            }
             self.evicted += (before - self.files.len()) as u64;
         }
         let program = self.programs.entry(pid).or_insert_with(|| program(pid)).clone();
@@ -89,13 +96,14 @@ impl State {
                 program,
                 written: bytes,
                 size: end,
+                replaced: 0,
             },
         );
     }
 
     fn event(&mut self, record: &EventRecord, locator: &SchemaLocator) {
         let id = record.event_id();
-        if !matches!(id, 10 | 12 | 16 | 27) {
+        if !matches!(id, 10 | 12 | 16 | 26 | 27) {
             return;
         }
         let Ok(schema) = locator.event_schema(record) else {
@@ -149,6 +157,13 @@ impl State {
                     None => {}
                 }
             }
+            26 => {
+                if let Ok(path) = p.try_parse::<String>("FilePath") {
+                    if let Some(f) = self.files.get_mut(&path) {
+                        f.replaced += 1;
+                    }
+                }
+            }
             27 => {
                 if let (Some(o), Ok(to)) = (pointer("FileObject"), p.try_parse::<String>("FilePath")) {
                     if let Some(old) = self.names.get(&o).and_then(|from| self.files.remove(from)) {
@@ -156,7 +171,9 @@ impl State {
                             program: old.program.clone(),
                             written: 0,
                             size: 0,
+                            replaced: 0,
                         });
+                        f.replaced += old.replaced + 1;
                         f.written += old.written;
                         f.size = f.size.max(old.size);
                     }
@@ -169,7 +186,7 @@ impl State {
 
 /// Name the files that were open before we started looking. Each object is asked about once.
 fn name_open_files(state: &Mutex<State>, asked: &mut HashSet<usize>) {
-    let (objects, pids): (Vec<usize>, Vec<u32>) = {
+    let (objects, pids): (HashSet<usize>, HashSet<u32>) = {
         let s = state.lock().unwrap();
         s.unnamed
             .iter()
@@ -180,6 +197,7 @@ fn name_open_files(state: &Mutex<State>, asked: &mut HashSet<usize>) {
     if objects.is_empty() {
         return;
     }
+    let pids: Vec<u32> = pids.into_iter().collect();
     let found = handles::names(&pids, &objects);
     let mut s = state.lock().unwrap();
     for object in objects {
@@ -265,7 +283,7 @@ fn report(state: &Mutex<State>, started: Instant, log: &str) {
         p.0 += f.written;
         if f.written > size.saturating_mul(RATIO) {
             p.1 += f.written - size;
-            p.2.push((f.written - size, format!("{path} size {size} written {}", f.written)));
+            p.2.push((f.written - size, format!("{path} size {size} written {} replaced {}", f.written, f.replaced)));
         }
     }
     let mut programs: Vec<_> = programs.into_iter().collect();
@@ -301,9 +319,9 @@ pub fn run() {
     let trace = UserTrace::new()
         .named(SESSION.to_string())
         .set_trace_properties(TraceProperties {
-            buffer_size: 512,
-            min_buffer: 64,
-            max_buffer: 256,
+            buffer_size: 256,
+            min_buffer: 32,
+            max_buffer: 96,
             ..Default::default()
         })
         .enable(provider)
