@@ -106,7 +106,7 @@ mod tests {
             "*S-1-5-18:(OI)(CI)F",
             "*S-1-5-32-544:(OI)(CI)F",
         ]);
-        assert_eq!(check_folder(&dir), Ok(()));
+        assert_eq!(check_folder(&dir), Ok(()), "{:?}", sddl(&dir));
         std::fs::remove_dir_all(&dir).unwrap();
     }
     #[test]

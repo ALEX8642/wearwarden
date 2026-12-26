@@ -113,7 +113,11 @@ mod tests {
     /// Needs admin rights and an NVMe system drive.
     #[test]
     fn reads_the_system_drive_counter() {
-        let bytes = system_drive_written().expect("counter");
+        // GitHub's machines have no NVMe drive.
+        let Some(bytes) = system_drive_written() else {
+            assert!(std::env::var_os("CI").is_some(), "no counter");
+            return;
+        };
         assert!(bytes > 1_000_000_000, "{bytes}");
         println!("system drive has written {bytes} bytes");
     }
