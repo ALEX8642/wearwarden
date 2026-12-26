@@ -100,6 +100,8 @@ mod tests {
                 .success());
         };
         icacls(&["/setowner", "*S-1-5-32-544"]);
+        // Drop entries the folder was born with, such as the creator's on GitHub's machines.
+        icacls(&["/reset"]);
         icacls(&[
             "/inheritance:r",
             "/grant:r",
