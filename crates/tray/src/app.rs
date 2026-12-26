@@ -213,10 +213,13 @@ pub fn run() {
             let found = alerts();
             list_excluded(&excluded, &mut excluded_items);
             open_alerts.set_text(format!("Alerts ({})", found.len()));
-            for alert in found {
-                if announced.insert(alert.id) {
-                    notify(&wearwarden_core::present::alert_sentence(&alert));
-                }
+            let new: Vec<_> = found.iter().filter(|a| announced.insert(a.id)).collect();
+            // After a restart, all that is still unanswered comes at once.
+            match new[..] {
+                [_, _, _, ..] => notify(&format!("{} alerts are waiting for an answer.", new.len())),
+                _ => new
+                    .iter()
+                    .for_each(|a| notify(&wearwarden_core::present::alert_sentence(a))),
             }
         }
         let Ok(event) = MenuEvent::receiver().try_recv() else {

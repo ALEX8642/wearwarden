@@ -10,7 +10,7 @@ use crate::{
     rules::{judge, Reason, Sensitivity},
     sample::{Accumulator, AppKey, ProcSample},
     scrub::{scrub_path, share_text, Signature},
-    store::Store,
+    store::{Store, KEEP_DAYS},
 };
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
@@ -21,9 +21,16 @@ pub const FIRST_RUN_TICKS: u32 = 60;
 const HEAVIEST: usize = 5;
 const EXCLUDED_EVERY_DAYS: u32 = 7;
 const MAX_ALERTS: usize = 50;
+/// Files listed in one alert, worst first.
+const MAX_FILES: usize = 20;
 /// Days of an app's own history before its "normal" is quoted.
 const TYPICAL_AFTER: usize = 7;
 const FIRST_RUN_DONE: &str = "first_run_done";
+// What is kept across restarts, by name.
+const ALERTS: &str = "alerts";
+const INDEX: &str = "index";
+const SENSITIVITY: &str = "sensitivity";
+const EXCLUSIONS: &str = "exclusions";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Alert {
@@ -36,6 +43,8 @@ pub struct Alert {
     /// What the system drive says it has written in its life, if it can be read.
     #[serde(default)]
     pub drive_total: Option<u64>,
+    #[serde(default)]
+    pub day: u32,
 }
 
 /// A request to trace these processes' file writes.
@@ -43,6 +52,8 @@ pub struct Alert {
 pub struct Inspect {
     pub app: AppKey,
     pub pids: Vec<u32>,
+    /// The day it was asked for: the trace can end after midnight.
+    pub day: u32,
 }
 
 pub struct Engine {
@@ -74,7 +85,7 @@ pub struct Engine {
 impl Engine {
     pub fn new(store: Store, exclusions: Exclusions) -> Self {
         let first_run_done = store.has_flag(FIRST_RUN_DONE).unwrap_or(false);
-        Self {
+        let mut engine = Self {
             store,
             defaults: exclusions.0.clone(),
             drive_total: None,
@@ -96,7 +107,38 @@ impl Engine {
             profile: None,
             saves: 0,
             fault: Cell::new(None),
+        };
+        engine.restore();
+        engine
+    }
+
+    /// Take up what the last run kept: until someone signs in, no tray will send it again.
+    fn restore(&mut self) {
+        self.alerts = self.kept(ALERTS).unwrap_or_default();
+        self.next_id = self.alerts.iter().map(|a| a.id + 1).max().unwrap_or(1);
+        self.sensitivity = self.kept(SENSITIVITY).unwrap_or_default();
+        if let Some((add, remove)) = self.kept::<(Vec<AppKey>, Vec<AppKey>)>(EXCLUSIONS) {
+            self.exclude(&add, &remove);
         }
+        if let Ok(Some(text)) = self.store.kept(INDEX) {
+            self.index = parse_index(text.as_bytes()).unwrap_or_default();
+        }
+    }
+
+    fn kept<T: serde::de::DeserializeOwned>(&self, name: &str) -> Option<T> {
+        serde_json::from_str(&self.store.kept(name).ok()??).ok()
+    }
+
+    fn keep(&self, name: &str, value: &str) {
+        if self.store.keep(name, value).is_err() {
+            self.fault.set(Some(Code::Save));
+        }
+    }
+
+    /// The user's whole set of changes to the defaults.
+    fn exclude(&mut self, add: &[AppKey], remove: &[AppKey]) {
+        let kept = self.defaults.iter().filter(|a| !remove.contains(a));
+        self.exclusions = Exclusions(kept.chain(add).cloned().collect());
     }
 
     pub fn take_fault(&mut self) -> Option<Code> {
@@ -109,7 +151,7 @@ impl Engine {
 
     /// Start alert numbers somewhere new, so a restart does not reuse them.
     pub fn start_ids_at(&mut self, id: u64) {
-        self.next_id = id;
+        self.next_id = self.next_id.max(id);
     }
 
     pub fn set_drive_total(&mut self, bytes: Option<u64>) {
@@ -132,6 +174,7 @@ impl Engine {
     pub fn tick(&mut self, day: u32, samples: &[ProcSample]) -> Vec<Inspect> {
         if day != self.day {
             if self.primed {
+                self.alerts.retain(|a| a.day >= day.saturating_sub(KEEP_DAYS));
                 self.save();
                 if self.store.prune(day).is_err() {
                     self.fault.set(Some(Code::Save));
@@ -156,7 +199,7 @@ impl Engine {
 
         let mut wanted: Vec<AppKey> = new
             .keys()
-            .filter(|app| self.reason(app).is_some())
+            .filter(|app| self.reason(app, day).is_some())
             .cloned()
             .collect();
         wanted.sort_by(|a, b| a.program.cmp(&b.program));
@@ -182,22 +225,24 @@ impl Engine {
                 let pids = self.pids.get(&app)?.clone();
                 self.inspected_today
                     .insert(app.clone())
-                    .then_some(Inspect { app, pids })
+                    .then_some(Inspect { app, pids, day })
             })
             .collect()
     }
 
     /// The result of a trace. An empty list means it saw nothing or could not run.
-    pub fn inspected(&mut self, app: &AppKey, events: Vec<FileEvent>) {
-        let rewrites = find_rewrites(&events);
-        let reason = self.reason(app);
+    pub fn inspected(&mut self, job: &Inspect, events: Vec<FileEvent>) {
+        let app = &job.app;
+        let mut rewrites = find_rewrites(&events);
+        rewrites.truncate(MAX_FILES);
+        let reason = self.reason(app, job.day);
         if reason.is_none() && rewrites.is_empty() {
             return;
         }
-        let today = self.today(app);
-        let muted = self.store.is_muted(app, self.day, today, !rewrites.is_empty());
+        let today = self.total(app, job.day);
+        let muted = self.store.is_muted(app, job.day, today, !rewrites.is_empty());
         // Without the history there is nothing to judge against, or to say what was accepted.
-        let (Ok(muted), Some(history)) = (muted, self.history(app)) else {
+        let (Ok(muted), Some(history)) = (muted, self.history(app, job.day)) else {
             self.fault.set(Some(Code::History));
             return;
         };
@@ -217,6 +262,7 @@ impl Engine {
             reason,
             rewrites,
             drive_total,
+            day: job.day,
         });
         if self.alerts.len() > MAX_ALERTS {
             self.alerts.remove(0);
@@ -235,6 +281,7 @@ impl Engine {
 
     pub fn save(&mut self) {
         let (day, unsaved, first_run_done) = (self.day, &self.unsaved, self.first_run_done);
+        let alerts = serde_json::to_string(&self.alerts).unwrap_or_default();
         let saved = self.store.atomically(|store| {
             store.mark_running(day)?;
             for (app, bytes) in unsaved {
@@ -243,7 +290,7 @@ impl Engine {
             if first_run_done {
                 store.set_flag(FIRST_RUN_DONE)?;
             }
-            Ok(())
+            store.keep(ALERTS, &alerts)
         });
         // Anything that fails to save stays in memory for next time.
         if saved.is_err() {
@@ -272,16 +319,17 @@ impl Engine {
             }
             Request::SetIndex(text) => match parse_index(text.as_bytes()) {
                 Ok(index) => {
+                    self.keep(INDEX, &text);
                     self.index = index;
                     Response::Ok
                 }
                 Err(e) => Response::Error(format!("{e:?}")),
             },
             Request::GetExclusions => Response::Apps(self.exclusions.0.clone()),
-            // Each call states the user's whole set of changes to the defaults.
             Request::SetExclusions { add, remove } => {
-                let kept = self.defaults.iter().filter(|a| !remove.contains(a));
-                self.exclusions = Exclusions(kept.chain(&add).cloned().collect());
+                self.exclude(&add, &remove);
+                let changes = serde_json::to_string(&(add, remove)).unwrap_or_default();
+                self.keep(EXCLUSIONS, &changes);
                 Response::Ok
             }
             Request::GetTop => Response::Top(self.top(day.saturating_sub(6))),
@@ -290,6 +338,7 @@ impl Engine {
             }
             Request::SetSensitivity(s) => {
                 self.sensitivity = s;
+                self.keep(SENSITIVITY, &serde_json::to_string(&s).unwrap_or_default());
                 Response::Ok
             }
         }
@@ -309,25 +358,26 @@ impl Engine {
         }
     }
 
-    fn today(&self, app: &AppKey) -> u64 {
-        let saved = self.store.day_total(app, self.day).unwrap_or(0);
-        saved.saturating_add(self.unsaved.get(app).copied().unwrap_or(0))
+    fn total(&self, app: &AppKey, day: u32) -> u64 {
+        let saved = self.store.day_total(app, day).unwrap_or(0);
+        let unsaved = self.unsaved.get(app).filter(|_| day == self.day);
+        saved.saturating_add(unsaved.copied().unwrap_or(0))
     }
 
-    fn history(&self, app: &AppKey) -> Option<Vec<u64>> {
-        let history = self.store.history(app, self.day);
+    fn history(&self, app: &AppKey, before: u32) -> Option<Vec<u64>> {
+        let history = self.store.history(app, before);
         if history.is_err() {
             self.fault.set(Some(Code::History));
         }
         history.ok()
     }
 
-    fn reason(&self, app: &AppKey) -> Option<Reason> {
-        let history = self.history(app)?;
+    fn reason(&self, app: &AppKey, day: u32) -> Option<Reason> {
+        let history = self.history(app, day)?;
         let community = self.index.community(app);
         let excluded = self.exclusions.contains(app);
         judge(
-            self.today(app),
+            self.total(app, day),
             &history,
             community.as_ref(),
             excluded,
@@ -433,6 +483,13 @@ mod tests {
             written,
         }
     }
+    fn job(day: u32) -> Inspect {
+        Inspect {
+            app: app("a.exe"),
+            pids: vec![1],
+            day,
+        }
+    }
     fn engine() -> Engine {
         Engine::new(
             Store::open(std::path::Path::new(":memory:")).unwrap(),
@@ -469,7 +526,7 @@ mod tests {
             .unwrap();
         assert!(spike(&mut e, 60 * GB).is_empty());
         assert_eq!(e.take_fault(), Some(Code::History));
-        e.inspected(&app("a.exe"), rewriting());
+        e.inspected(&job(10), rewriting());
         assert!(alerts(&mut e).is_empty());
         e.save();
         assert_eq!(e.take_fault(), Some(Code::Save));
@@ -490,7 +547,8 @@ mod tests {
             first,
             vec![Inspect {
                 app: app("a.exe"),
-                pids: vec![1]
+                pids: vec![1],
+                day: 10
             }]
         );
         assert!(e.tick(10, &[p(1, "a.exe", 70 * GB)]).is_empty());
@@ -501,7 +559,7 @@ mod tests {
         let mut e = engine();
         spike(&mut e, 60 * GB);
         assert!(alerts(&mut e).is_empty());
-        e.inspected(&app("a.exe"), rewriting());
+        e.inspected(&job(10), rewriting());
         let a = alerts(&mut e);
         assert_eq!((a.len(), a[0].today, a[0].rewrites.len()), (1, 60 * GB, 1));
         assert_eq!(a[0].reason, Some(Reason::DailyCap));
@@ -526,7 +584,7 @@ mod tests {
     #[test]
     fn a_quiet_app_without_rewrites_raises_nothing() {
         let mut e = engine();
-        e.inspected(&app("a.exe"), vec![]);
+        e.inspected(&job(10), vec![]);
         assert!(alerts(&mut e).is_empty());
     }
     #[test]
@@ -536,9 +594,9 @@ mod tests {
             Exclusions(vec![app("a.exe")]),
         );
         assert!(spike(&mut e, 80 * GB).is_empty());
-        e.inspected(&app("a.exe"), vec![]);
+        e.inspected(&job(10), vec![]);
         assert!(alerts(&mut e).is_empty());
-        e.inspected(&app("a.exe"), rewriting());
+        e.inspected(&job(10), rewriting());
         assert_eq!(alerts(&mut e)[0].reason, None);
     }
     #[test]
@@ -556,7 +614,7 @@ mod tests {
         let mut e = engine();
         spike(&mut e, 60 * GB);
         let mut before = e.saves();
-        e.inspected(&app("a.exe"), vec![]);
+        e.inspected(&job(10), vec![]);
         assert!(e.saves() > before, "alert");
         before = e.saves();
         e.handle(Request::Snooze(1), 10);
@@ -588,13 +646,13 @@ mod tests {
     fn expected_app_stays_quiet_until_rewriting_starts() {
         let mut e = engine();
         spike(&mut e, 60 * GB);
-        e.inspected(&app("a.exe"), vec![]);
+        e.inspected(&job(10), vec![]);
         let id = alerts(&mut e)[0].id;
         e.handle(Request::Expected(id), 10);
         e.tick(11, &[p(1, "a.exe", 120 * GB)]);
-        e.inspected(&app("a.exe"), vec![]);
+        e.inspected(&job(11), vec![]);
         assert!(alerts(&mut e).is_empty());
-        e.inspected(&app("a.exe"), rewriting());
+        e.inspected(&job(11), rewriting());
         assert_eq!(alerts(&mut e).len(), 1);
     }
     #[test]
@@ -614,7 +672,7 @@ mod tests {
         let mut e = engine();
         spike(&mut e, 60 * GB);
         e.inspected(
-            &app("a.exe"),
+            &job(10),
             vec![FileEvent::Write {
                 path: r"C:\Users\jsmith\AppData\Local\Acme\jsmith secret.json".into(),
                 bytes: GB,
@@ -667,7 +725,7 @@ mod tests {
             day_of(&mut e, day, &mut total, GB / 10);
         }
         day_of(&mut e, 4, &mut total, 60 * GB);
-        e.inspected(&app("a.exe"), vec![]);
+        e.inspected(&job(4), vec![]);
         assert_eq!(alerts(&mut e)[0].typical, None);
     }
     #[test]
@@ -675,7 +733,7 @@ mod tests {
         let mut e = engine();
         e.start_ids_at(5_000);
         spike(&mut e, 60 * GB);
-        e.inspected(&app("a.exe"), vec![]);
+        e.inspected(&job(10), vec![]);
         assert_eq!(alerts(&mut e)[0].id, 5_000);
     }
     #[test]
@@ -688,7 +746,7 @@ mod tests {
             bytes: GB,
             end_offset: 9,
         };
-        e.inspected(&app("a.exe"), vec![theirs]);
+        e.inspected(&job(10), vec![theirs]);
         assert_eq!(
             alerts(&mut e)[0].rewrites[0].path,
             r"C:\Users\(another user)\x.db"
@@ -735,7 +793,117 @@ mod tests {
         let mut e = engine();
         e.set_drive_total(Some(7_000 * GB));
         spike(&mut e, 60 * GB);
-        e.inspected(&app("a.exe"), vec![]);
+        e.inspected(&job(10), vec![]);
         assert_eq!(alerts(&mut e)[0].drive_total, Some(7_000 * GB));
+    }
+    #[test]
+    fn a_trace_that_ends_after_midnight_is_judged_by_its_own_day() {
+        let mut e = engine();
+        let jobs = spike(&mut e, 60 * GB);
+        e.tick(11, &[p(1, "a.exe", 60 * GB)]);
+        e.inspected(&jobs[0], vec![]);
+        let a = alerts(&mut e);
+        assert_eq!((a[0].today, a[0].reason), (60 * GB, Some(Reason::DailyCap)));
+    }
+    /// An engine on a file, so it can be started again.
+    struct Restartable(std::path::PathBuf);
+    impl Restartable {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("ww-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_file(&path);
+            Self(path)
+        }
+        fn start(&self) -> Engine {
+            Engine::new(Store::open(&self.0).unwrap(), Exclusions(vec![app("steam.exe")]))
+        }
+    }
+    impl Drop for Restartable {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    #[test]
+    fn unanswered_alerts_survive_a_restart_and_answered_ones_do_not_return() {
+        let disk = Restartable::new("alerts");
+        let mut e = disk.start();
+        spike(&mut e, 60 * GB);
+        e.inspected(&job(10), rewriting());
+        let before = alerts(&mut e);
+        drop(e);
+        let mut e = disk.start();
+        assert_eq!(alerts(&mut e), before);
+        e.handle(Request::Expected(before[0].id), 10);
+        drop(e);
+        let mut e = disk.start();
+        assert!(alerts(&mut e).is_empty());
+    }
+    #[test]
+    fn deleting_history_deletes_kept_alerts() {
+        let disk = Restartable::new("delete");
+        let mut e = disk.start();
+        spike(&mut e, 60 * GB);
+        e.inspected(&job(10), rewriting());
+        e.handle(Request::DeleteHistory, 10);
+        drop(e);
+        assert!(alerts(&mut disk.start()).is_empty());
+        let file = std::fs::read(&disk.0).unwrap();
+        assert!(
+            !file.windows(6).any(|w| w == b"x.json"),
+            "no path left in the file"
+        );
+    }
+    #[test]
+    fn alerts_are_kept_as_long_as_history() {
+        let mut e = engine();
+        spike(&mut e, 60 * GB);
+        e.inspected(&job(10), vec![]);
+        e.tick(100, &[]);
+        assert_eq!(alerts(&mut e).len(), 1);
+        e.tick(101, &[]);
+        assert!(alerts(&mut e).is_empty());
+    }
+    #[test]
+    fn choices_survive_a_restart_and_unchanged_ones_are_not_saved_again() {
+        let disk = Restartable::new("choices");
+        let index = r#"{"entries":[{"program":"b.exe","publisher":"Acme","version":"1","typical_day":1,
+            "busy_day":1000,"locations":[],"rewrite_ratio":1}]}"#;
+        let push = |e: &mut Engine| {
+            for request in [
+                Request::SetSensitivity(Sensitivity::Quiet),
+                Request::SetIndex(index.into()),
+                Request::SetExclusions {
+                    add: vec![app("a.exe")],
+                    remove: vec![app("steam.exe")],
+                },
+            ] {
+                assert_eq!(e.handle(request, 10), Response::Ok);
+            }
+        };
+        let mut e = disk.start();
+        push(&mut e);
+        let written = std::fs::metadata(&disk.0).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        push(&mut e);
+        assert_eq!(std::fs::metadata(&disk.0).unwrap().modified().unwrap(), written);
+        drop(e);
+        let mut e = disk.start();
+        assert_eq!(e.sensitivity, Sensitivity::Quiet);
+        assert_eq!(
+            e.handle(Request::GetExclusions, 10),
+            Response::Apps(vec![app("a.exe")])
+        );
+        assert!(e.index.community(&app("b.exe")).is_some());
+    }
+    #[test]
+    fn an_alert_lists_only_the_worst_files() {
+        let mut e = engine();
+        let many = (0..500).map(|n| FileEvent::Write {
+            path: format!("{n}"),
+            bytes: GB + n,
+            end_offset: 1,
+        });
+        e.inspected(&job(10), many.collect());
+        let a = alerts(&mut e);
+        assert_eq!((a[0].rewrites.len(), a[0].rewrites[0].path.as_str()), (20, "499"));
     }
 }

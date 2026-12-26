@@ -20,7 +20,6 @@ use wearwarden_core::{
     protocol::{Request, Response, Status},
     recorder,
     rewrite::FileEvent,
-    sample::AppKey,
     store::Store,
     update::verify_update,
 };
@@ -41,7 +40,7 @@ const SERVICE: &str = "WearWarden";
 pub enum Message {
     Tick,
     Request(Request, mpsc::Sender<Response>),
-    Inspected(AppKey, Vec<FileEvent>),
+    Inspected(Inspect, Vec<FileEvent>),
     Save,
     Stop,
 }
@@ -194,7 +193,7 @@ fn engine_loop(
                     Vec::new()
                 });
                 recorder::debug("trace events", events.len() as u64);
-                if results.send(Message::Inspected(job.app, events)).is_err() {
+                if results.send(Message::Inspected(job, events)).is_err() {
                     break;
                 }
             }
@@ -252,7 +251,7 @@ fn engine_loop(
                     let _ = jobs.send(job);
                 }
             }
-            Message::Inspected(app, events) => engine.inspected(&app, events),
+            Message::Inspected(job, events) => engine.inspected(&job, events),
             Message::Request(Request::GetStatus, reply) => {
                 let _ = reply.send(Response::Status(Status {
                     version: env!("CARGO_PKG_VERSION").into(),

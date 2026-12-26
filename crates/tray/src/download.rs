@@ -11,9 +11,16 @@ const INDEX: &str = "https://raw.githubusercontent.com/ALEX8642/wearwarden/main/
 const LATEST: &str = "https://api.github.com/repos/ALEX8642/wearwarden/releases/latest";
 const LARGEST: u64 = 5_000_000;
 const LARGEST_PACKAGE: u64 = 100_000_000;
+const LONGEST: Duration = Duration::from_secs(900);
 
 fn get_bytes(url: &str, largest: u64) -> Option<Vec<u8>> {
-    let response = match ureq::get(url).header("User-Agent", "wearwarden").call() {
+    // Without a limit, a connection lost to sleep or a network change would hang this thread.
+    let request = ureq::get(url)
+        .config()
+        .timeout_global(Some(LONGEST))
+        .build()
+        .header("User-Agent", "wearwarden");
+    let response = match request.call() {
         Ok(response) => response,
         // Nothing published yet is not a failure.
         Err(ureq::Error::StatusCode(404)) => return None,
@@ -94,6 +101,13 @@ pub fn run(shared: Arc<Mutex<settings::Settings>>, notify: impl Fn(&str)) {
     let (mut fetched, mut checked) = (None, None);
     loop {
         let choices = shared.lock().map(|s| s.clone()).unwrap_or_default();
+        // First, so that nothing on the network can hold them up. The service keeps these, but
+        // may have missed a change while it was down.
+        if let Ok(text) = std::fs::read_to_string(&cache) {
+            let _ = client::ask(&Request::SetIndex(text));
+        }
+        let _ = client::ask(&Request::SetSensitivity(choices.sensitivity));
+        let _ = client::ask(&choices.exclusions());
         let today = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| (d.as_secs() / 86_400) as u32);
@@ -124,12 +138,6 @@ pub fn run(shared: Arc<Mutex<settings::Settings>>, notify: impl Fn(&str)) {
                 }
             }
         }
-        // The service forgets these when it restarts.
-        if let Ok(text) = std::fs::read_to_string(&cache) {
-            let _ = client::ask(&Request::SetIndex(text));
-        }
-        let _ = client::ask(&Request::SetSensitivity(choices.sensitivity));
-        let _ = client::ask(&choices.exclusions());
         if choices.auto_reports == Some(true) {
             send::queue_automatic();
         }

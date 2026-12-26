@@ -215,6 +215,7 @@ mod tests {
             reason: Some(Reason::AboveOwnNormal),
             rewrites,
             drive_total: None,
+            day: 0,
         }
     }
     fn rewrite() -> Rewrite {

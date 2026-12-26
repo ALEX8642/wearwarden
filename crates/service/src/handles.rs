@@ -1,7 +1,10 @@
 //! Names for files that were already open when a trace started: find the process's handle whose
 //! kernel object is the one the trace mentions.
 use crate::util::{from_wide, wide, Handle};
-use std::{collections::HashMap, mem, ptr};
+use std::{
+    collections::{HashMap, HashSet},
+    mem, ptr,
+};
 use windows_sys::Win32::{
     Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS, LUID},
     Security::*,
@@ -81,7 +84,7 @@ fn all_handles() -> Vec<Entry> {
 }
 
 /// Paths of the disk files among `objects` that any of `pids` holds open.
-pub fn names(pids: &[u32], objects: &[usize]) -> HashMap<usize, String> {
+pub fn names(pids: &[u32], objects: &HashSet<usize>) -> HashMap<usize, String> {
     let mut found = HashMap::new();
     for entry in all_handles() {
         let pid = entry.pid as u32;

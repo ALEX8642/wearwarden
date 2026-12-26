@@ -48,10 +48,9 @@ will warn about an unknown publisher; say so in the README.
 - A screenshot in the README.
 
 ## Known issues
-- The pipe is not retried if its name is taken, and the tray does not verify the server.
 - The pipe has no read timeout.
 - A queued trace can hold a reused process ID.
-- Looking up an open file's name could hang an inspection.
+- A file name lookup that hangs costs one thread until the service restarts.
 - The tray stays closed after a silent update.
 - A community list near 5 MB can exceed the 6 MB pipe message limit.
 - A badly wrong system clock can erase all history.

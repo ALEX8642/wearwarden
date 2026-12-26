@@ -12,7 +12,8 @@ program's file writes for up to 10 minutes to see which files.
 
 ## What it records, and what leaves your PC
 
-- Daily write totals per program, kept 90 days, readable only by admins. File contents are never read.
+- Daily write totals per program, kept 90 days, readable only by admins. Alerts you
+  have not answered are kept there too, with the paths of the files they name. File contents are never read.
 - The community list and update check are downloads you can turn off.
 - Error reports are the only thing the app sends itself. Automatic ones are off unless you say yes,
   and hold the error code, where in WearWarden's code it happened, the app version, your Windows

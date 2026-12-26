@@ -4,6 +4,7 @@ pub mod drive;
 pub mod engine;
 pub mod guard;
 pub mod index;
+pub mod lookup;
 pub mod outbox;
 pub mod paths;
 pub mod present;

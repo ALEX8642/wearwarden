@@ -2,7 +2,7 @@ use crate::sample::AppKey;
 use rusqlite::{params, Connection, OptionalExtension, Result};
 use std::path::Path;
 
-const KEEP_DAYS: u32 = 90;
+pub const KEEP_DAYS: u32 = 90;
 const REALERT_MULTIPLE: u64 = 3;
 
 /// Local history. Days count from 1970 in local time. Unsigned apps have publisher ''.
@@ -25,7 +25,8 @@ impl Store {
                  PRIMARY KEY(publisher, program, day));
              CREATE TABLE IF NOT EXISTS mutes(publisher TEXT, program TEXT, accepted INTEGER,
                  until_day INTEGER, rewriting INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(publisher, program));
-             CREATE TABLE IF NOT EXISTS flags(name TEXT PRIMARY KEY);",
+             CREATE TABLE IF NOT EXISTS flags(name TEXT PRIMARY KEY);
+             CREATE TABLE IF NOT EXISTS kept(name TEXT PRIMARY KEY, value TEXT NOT NULL);",
         )?;
         Ok(Self(db))
     }
@@ -74,8 +75,25 @@ impl Store {
 
     pub fn delete_all(&self) -> Result<()> {
         // VACUUM so deleted paths and names do not linger in the file.
+        self.0.execute_batch(
+            "DELETE FROM days; DELETE FROM writes; DELETE FROM mutes;
+                 DELETE FROM kept WHERE name = 'alerts'; VACUUM;",
+        )
+    }
+
+    /// Something to have again after a restart. Unchanged values are not written.
+    pub fn keep(&self, name: &str, value: &str) -> Result<()> {
+        if self.kept(name)?.as_deref() != Some(value) {
+            self.0
+                .execute("INSERT OR REPLACE INTO kept VALUES(?1, ?2)", [name, value])?;
+        }
+        Ok(())
+    }
+
+    pub fn kept(&self, name: &str) -> Result<Option<String>> {
         self.0
-            .execute_batch("DELETE FROM days; DELETE FROM writes; DELETE FROM mutes; VACUUM;")
+            .query_row("SELECT value FROM kept WHERE name = ?1", [name], |r| r.get(0))
+            .optional()
     }
 
     pub fn set_expected(&self, app: &AppKey, accepted: u64, rewriting: bool) -> Result<()> {

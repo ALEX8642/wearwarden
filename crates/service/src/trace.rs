@@ -8,14 +8,17 @@ use ferrisetw::{
     EventRecord,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     mem,
     sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
 use wearwarden_core::{
+    diag::Code,
+    lookup::Lookup,
     paths::dos_path,
+    recorder,
     rewrite::FileEvent,
     tracefilter::{Totals, WriteFilter},
 };
@@ -109,16 +112,13 @@ impl State {
         }
     }
 
-    fn name_open_files(&mut self) {
-        let wanted: Vec<usize> = self.unnamed.keys().copied().collect();
-        if wanted.is_empty() {
-            return;
-        }
-        for (object, name) in handles::names(&self.pids, &wanted) {
+    fn add_names(&mut self, found: HashMap<usize, String>) {
+        for (object, name) in found {
             if let Some((bytes, end)) = self.unnamed.remove(&object) {
                 self.totals.write(&name, bytes, end);
             }
-            self.names.insert(object, name);
+            // An open seen since the lookup began is newer.
+            self.names.entry(object).or_insert(name);
         }
     }
 }
@@ -184,12 +184,31 @@ pub fn inspect(pids: &[u32], limit: Duration) -> Result<Vec<FileEvent>, String> 
         .start_and_process()
         .map_err(|e| format!("{e:?}"))?;
     let end = Instant::now() + limit.min(LONGEST);
+    // Looking up names is slow and could hang, so it runs apart and without the lock: events
+    // that arrive while the lock is held are lost.
+    let mut lookup = Lookup::default();
+    let add = |found| {
+        if let (Some(found), Ok(mut s)) = (found, state.lock()) {
+            s.add_names(found);
+        }
+    };
     while Instant::now() < end {
         thread::sleep(NAME_EVERY.min(end.saturating_duration_since(Instant::now())));
+        add(lookup.take(Duration::ZERO));
         // Name files while their handles are still open.
-        if let Ok(mut s) = state.lock() {
-            s.name_open_files();
+        let wanted: HashSet<usize> = state
+            .lock()
+            .map(|s| s.unnamed.keys().copied().collect())
+            .unwrap_or_default();
+        if !wanted.is_empty() {
+            let pids = pids.to_vec();
+            lookup.start(move || handles::names(&pids, &wanted));
+            add(lookup.take(Duration::from_secs(1)));
         }
+    }
+    add(lookup.take(NAME_EVERY));
+    if lookup.busy() {
+        recorder::fault(Code::Trace, None);
     }
     trace.stop().map_err(|e| format!("{e:?}"))?;
     let mut s = state.lock().map_err(|_| "trace state lost".to_string())?;
