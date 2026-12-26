@@ -19,7 +19,7 @@ function setup(env = {}) {
   const github = fakeGitHub();
   const send = (body, init = {}) =>
     handle(
-      new Request('https://relay.example/', { method: 'POST', body: typeof body === 'string' ? body : JSON.stringify(body), ...init }),
+      new Request('https://relay.example/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: typeof body === 'string' ? body : JSON.stringify(body), ...init }),
       { REPO: 'o/reports', GITHUB_TOKEN: 't', ...env },
       github.fetch,
     );
@@ -31,7 +31,7 @@ test('the same error raises a count on one issue', async () => {
   assert.equal((await send(auto)).status, 201);
   assert.equal((await send(auto)).status, 200);
   assert.equal(github.issues.length, 1);
-  assert.equal(github.issues[0].title, '[auto] trace at crates/service/src/app.rs:180');
+  assert.equal(github.issues[0].title, '[auto] 0.1.0: trace at crates/service/src/app.rs:180');
   assert.deepEqual(github.issues[0].labels, ['auto']);
   assert.match(github.issues[0].body, /Reports: 2\n/);
 });
@@ -76,6 +76,40 @@ test('limits on each address and on new issues a day', async () => {
   assert.equal((await send({ ...auto, location: 'crates/core/src/a.rs:99' })).status, 429);
   assert.equal((await send({ ...auto, location: 'crates/core/src/a.rs:1' })).status, 200);
   assert.equal(github.issues.length, 20);
+});
+
+test('a bug that returns in a later version is a new issue', async () => {
+  const { github, send } = setup();
+  await send(auto);
+  github.issues[0].state = 'closed';
+  assert.equal((await send(auto)).status, 200, 'the fixed version is still in use');
+  assert.equal((await send({ ...auto, version: '0.2.0' })).status, 201);
+  assert.equal(github.issues.length, 2);
+});
+
+test('one IPv6 network is one address, and everyone together has a limit', async () => {
+  const keys = [];
+  const LIMIT = { limit: async ({ key }) => (keys.push(key), { success: true }) };
+  const { send } = setup({ LIMIT });
+  for (const ip of ['2001:db8:1:2:aaaa::1', '2001:db8:1:2::9', '2001:db8::7', '192.0.2.5']) {
+    await send(auto, { headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': ip } });
+  }
+  assert.deepEqual(keys, ['2001:db8:1:2', '2001:db8:1:2', '2001:db8:0:0', '192.0.2.5']);
+  const full = setup({ LIMIT_ALL: { limit: async () => ({ success: false }) } });
+  assert.equal((await full.send(auto)).status, 429);
+  assert.equal(full.github.calls, 0);
+});
+
+test('a web page cannot make its visitors send reports', async () => {
+  const { github, send } = setup();
+  assert.equal((await send(auto, { headers: { 'Content-Type': 'text/plain' } })).status, 415);
+  assert.equal(github.calls, 0);
+});
+
+test('characters that do not show are removed', async () => {
+  const { github, send } = setup();
+  await send({ ...manual, description: 'a\u200bb\u202ec\u{e0041}d\ufe0fe\u{e0101}f\u0007g\n\th é' });
+  assert.match(github.issues[0].body, /\n {4}abcdefg\n {4}\th é\n/);
 });
 
 test('a GitHub failure is not reported as sent', async () => {

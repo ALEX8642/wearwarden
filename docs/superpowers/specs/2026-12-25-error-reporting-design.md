@@ -49,7 +49,7 @@ Every report sent is kept in `%APPDATA%\WearWarden\reports`.
 A Cloudflare Worker on its `workers.dev` address.
 - Accepts only the two shapes above, size-limited. Unknown fields or codes are rejected.
 - Holds a token that can only write issues in the private repo `wearwarden-reports`.
-- One issue per error code and location; repeats raise a count.
+- One issue per app version, error code and location, so a bug that returns is new; repeats raise a count.
 - Limits requests per address and new issues per day.
 
 ## Triage and fixing

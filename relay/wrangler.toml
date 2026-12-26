@@ -14,4 +14,12 @@ namespace_id = "1001"
 limit = 5
 period = 60
 
+# 20 a minute from everyone: at 3 GitHub calls each, under its 5,000 an hour
+[[ratelimits]]
+name = "LIMIT_ALL"
+namespace_id = "1002"
+[ratelimits.simple]
+limit = 20
+period = 60
+
 # The token is a secret, set once with: npx wrangler secret put GITHUB_TOKEN
