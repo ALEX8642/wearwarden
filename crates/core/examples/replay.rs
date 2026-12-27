@@ -31,7 +31,9 @@ fn main() {
             let Some((name, rest)) = line.trim_start().split_once(": waste ") else {
                 continue;
             };
-            let Some(total) = number(rest, "MB of") else { continue };
+            let Some(total) = number(rest, "MB of") else {
+                continue;
+            };
             let seen = before.entry(name.to_string()).or_default();
             let new = total.saturating_sub(*seen);
             *seen = total.max(*seen);
@@ -59,7 +61,10 @@ fn main() {
             let m = most.entry(name.to_string()).or_default();
             *m = (m.0.max(hours.iter().sum()), m.1.max(steady));
         }
-        println!("  {:.1} h in all. Closest without an alert:", (now - first) as f64 / 3600.0);
+        println!(
+            "  {:.1} h in all. Closest without an alert:",
+            (now - first) as f64 / 3600.0
+        );
         let mut quiet: Vec<_> = most.into_iter().filter(|(_, m)| m.0 != u64::MAX).collect();
         quiet.sort_by_key(|(_, m)| std::cmp::Reverse(*m));
         for (name, (bytes, hours)) in quiet.into_iter().take(4) {

@@ -7,8 +7,8 @@ rewriting takes 2 GB spread over 6 different hours.
 
 | Scenario | Who | Expected | Checks |
 |---|---|---|---|
-| `tools/rewriter` for 7 hours | script | one alert, with its file | the basic catch |
-| `tools/rewriter` for one hour | script | no alert | bursts |
+| `rewriter <dir> 210 120` (7 hours) | script | one alert, with its file | the basic catch |
+| `rewriter <dir>` (5 minutes) | script | no alert | bursts |
 | Game update in Steam or Epic | you | listed, no alert | excluded launchers |
 | Windows Update install | you | listed, no alert | system servicing |
 | App updates (winget or UniGetUI) | you or script | no alert | bursts from installers |
