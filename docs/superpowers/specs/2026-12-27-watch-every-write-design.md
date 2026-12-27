@@ -1,6 +1,6 @@
 # Watch every write: design
 
-Status: waiting for approval. Replaces the 10-minute trace in `2026-12-24-wearwarden-design.md`.
+Status: approved 2026-12-27. Replaces the 10-minute trace in `2026-12-24-wearwarden-design.md`.
 
 ## Why
 The first version totals each program's writes and traces it for 10 minutes only when the total looks odd.
