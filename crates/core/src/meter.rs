@@ -10,6 +10,7 @@ const MOST_FILES: usize = 20_000;
 const MOST_PROGRAMS: usize = 2_000;
 const OTHERS: &str = "(other programs)";
 const MOST_PARTS: usize = 100;
+const MOST_PARTS_IN_ALL: usize = 200_000;
 const MOST_RENAMES: usize = 1_000;
 
 /// The path of a program's own file.
@@ -176,6 +177,10 @@ impl Meter {
             }
             !file.parts.is_empty()
         });
+        let parts = |files: &HashMap<String, File>| files.values().map(|f| f.parts.len()).sum::<usize>();
+        while parts(&self.files) > MOST_PARTS_IN_ALL {
+            self.make_room();
+        }
         let mut drained = Vec::new();
         for (program, written) in mem::take(&mut self.written) {
             let rewritten = rewritten.remove(&program).unwrap_or_default();
@@ -400,6 +405,20 @@ mod tests {
             assert!(m.files.len() <= MOST_FILES);
         }
         assert_eq!(total(&m.drain(0), "a").1, 200 * MB);
+    }
+    #[test]
+    fn many_files_added_to_for_days_do_not_fill_memory() {
+        let (mut m, a) = (Meter::default(), program("a"));
+        for hour in 0..60 {
+            for n in 0..15_000 {
+                m.write(&a, &format!("C:\\log-{n}"), 10, None, hour);
+            }
+            m.write(&a, r"C:\worst", 100 * MB, Some(MB), hour);
+            m.drain(0);
+            let parts: usize = m.files.values().map(|f| f.parts.len()).sum();
+            assert!(parts <= MOST_PARTS_IN_ALL, "{parts}");
+        }
+        assert!(m.files.contains_key(r"c:\worst"));
     }
     #[test]
     fn equally_rewritten_files_are_not_all_forgotten() {

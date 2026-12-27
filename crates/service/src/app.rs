@@ -206,7 +206,10 @@ fn tick(watch: &Watch, engine: &mut Engine, publishers: &mut Publishers) {
     }
     let (activity, paths) = activity(drained, publishers);
     let raised = engine.tick(today(), hour, activity, &mut |app| Facts {
-        version: paths.get(app).and_then(|path| signer::version(path)),
+        version: paths
+            .get(app)
+            .filter(|path| path.to_str().is_some_and(is_local_file_path))
+            .and_then(|path| signer::version(path)),
         drive_total: drive_win::system_drive_written(),
     });
     if raised > 0 {

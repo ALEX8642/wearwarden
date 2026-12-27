@@ -76,9 +76,9 @@ pub enum Power {
 /// Where a write went.
 enum Place {
     File(String),
-    /// A file whose name is too long or could not be found: its bytes count for the program only.
+    /// A file whose name is too long: its bytes count for the program only.
     Nameless,
-    /// The network, or a drive without a letter.
+    /// The network, a drive without a letter, or something that may not be a file at all.
     Elsewhere,
 }
 
@@ -207,9 +207,8 @@ impl State {
     fn closed(&mut self, object: usize) {
         self.names.remove(&object);
         self.filter.closed(object);
-        if let Some(u) = self.unnamed.remove(&object) {
-            self.meter.wrote(&u.program, u.bytes);
-        }
+        // Without a name it may have been a pipe, which is no wear.
+        self.unnamed.remove(&object);
     }
 
     fn write(&mut self, pid: u32, object: usize, p: &Parser) {
@@ -248,8 +247,11 @@ impl State {
             Some(Place::Elsewhere) => {}
             None => {
                 let known = self.unnamed.get(&object);
-                if known.map_or(self.unnamed.len() >= MOST_NAMES, |u| u.program != program) {
-                    self.meter.wrote(&program, bytes);
+                if known.is_some_and(|u| u.program != program) {
+                    return;
+                }
+                if known.is_none() && self.unnamed.len() >= MOST_NAMES {
+                    self.lost = true;
                     return;
                 }
                 let u = self.unnamed.entry(object).or_insert(Unnamed {
@@ -310,7 +312,7 @@ impl State {
         if self.unnamed.contains_key(&object) {
             self.closed(object);
             let open = Open {
-                place: Place::Nameless,
+                place: Place::Elsewhere,
                 by: SYSTEM,
             };
             self.names.insert(object, open);
@@ -320,9 +322,7 @@ impl State {
     /// What was known about open files and processes is no longer certain.
     fn forget(&mut self) {
         self.names.clear();
-        for (_, u) in mem::take(&mut self.unnamed) {
-            self.meter.wrote(&u.program, u.bytes);
-        }
+        self.unnamed.clear();
         self.programs.clear();
         self.filter = WriteFilter::default();
     }
@@ -724,7 +724,7 @@ mod tests {
         assert!(s.place("part.txt").is_none());
     }
     #[test]
-    fn a_name_that_cannot_be_found_is_given_up_and_its_bytes_kept() {
+    fn what_has_no_name_may_be_a_pipe_and_does_not_count() {
         let mut s = State::default();
         let unnamed = |bytes| Unnamed {
             program: "a".into(),
@@ -753,7 +753,7 @@ mod tests {
             }
         }
         assert_eq!(asked, TRIES);
-        assert!(s.unnamed.is_empty() && matches!(s.names[&1].place, Place::Nameless));
-        assert_eq!(s.meter.drain(0)[0].written, 5_000_000);
+        assert!(s.unnamed.is_empty() && matches!(s.names[&1].place, Place::Elsewhere));
+        assert!(s.meter.drain(0).is_empty());
     }
 }

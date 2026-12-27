@@ -77,6 +77,7 @@ How it measures:
 - It counts what programs write to files. What reaches the SSD differs: Windows can merge writes, and
   the drive adds its own.
 - Writes made only through memory mapping, by Windows itself, or while the PC sleeps are not seen.
+- Files whose name cannot be found, such as some opened before the service started, are left out.
 - When Windows drops events, figures in alerts are shown as "at least".
 - Log files that replace each other count as the same file.
 - Unsigned programs cannot be shared or excluded.
