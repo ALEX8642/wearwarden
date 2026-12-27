@@ -174,11 +174,11 @@ impl Window {
         };
         let mut key = new.path.to_lowercase();
         if app.files.len() >= MOST_FILES && !app.files.contains_key(&key) {
-            // The smallest joins the others, whichever that is.
+            // The smallest makes room, so that a file growing in small steps gets its name too.
             let least = app
                 .files
                 .iter()
-                .filter(|(key, f)| *key != OTHERS && f.written() < new.bytes)
+                .filter(|(key, _)| *key != OTHERS)
                 .min_by_key(|(_, f)| f.written())
                 .map(|(key, _)| key.clone());
             if let Some(least) = least.and_then(|key| app.files.remove(&key)) {
@@ -288,8 +288,10 @@ impl Window {
             for (path, hours) in &files {
                 add_hours(rates.entry(way(path)).or_default(), hours);
             }
-            let last = rates.contains_key(ANY_FILE);
-            if !last && (rates.len() > MOST_PATTERNS.min(room) || rates.contains_key(OTHERS)) {
+            let whole_program = rates.len() == 1 && rates.contains_key(ANY_FILE);
+            // Files without a folder, such as the others, can only be covered with all the rest.
+            let partly = rates.contains_key(OTHERS) || rates.contains_key(ANY_FILE);
+            if !whole_program && (partly || rates.len() > MOST_PATTERNS.min(room)) {
                 continue;
             }
             for (pattern, hours) in rates {
@@ -594,6 +596,17 @@ mod tests {
             stay_awake(&mut w, hour);
         }
         assert!(!w.is_partial());
+    }
+    #[test]
+    fn a_file_that_grows_in_small_steps_gets_its_name() {
+        let mut w = Window::default();
+        for n in 0..MOST_FILES {
+            write(&mut w, 0, &format!("f{n}"), 10 * MB);
+        }
+        for _ in 0..100 {
+            write(&mut w, 0, "culprit.db", 7 * MB);
+        }
+        assert_eq!(w.files(&app())[0].path, "culprit.db");
     }
     #[test]
     fn countless_files_are_counted_together_and_the_worst_keeps_its_name() {

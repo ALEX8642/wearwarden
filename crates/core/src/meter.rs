@@ -8,6 +8,7 @@ const WORTH_A_LOOK: u64 = 1_000_000;
 // These bound memory whatever programs do.
 const MOST_FILES: usize = 20_000;
 const MOST_PROGRAMS: usize = 2_000;
+const OTHERS: &str = "(other programs)";
 const MOST_PARTS: usize = 100;
 const MOST_RENAMES: usize = 1_000;
 
@@ -104,7 +105,11 @@ impl Meter {
         if self.written.len() >= MOST_PROGRAMS {
             self.written.retain(|_, bytes| *bytes >= WORTH_A_LOOK);
         }
-        self.written.insert(program.clone(), bytes);
+        if self.written.len() >= MOST_PROGRAMS {
+            *self.written.entry(OTHERS.into()).or_default() += bytes;
+        } else {
+            self.written.insert(program.clone(), bytes);
+        }
     }
 
     /// `end` is where in the file the write ended, or `None` if it was added to the end.
@@ -411,6 +416,10 @@ mod tests {
         for n in 0..10_000 {
             m.write(&program(&format!("p{n}")), X, 10, Some(10), 1);
             assert!(m.written.len() <= MOST_PROGRAMS);
+        }
+        for n in 0..10_000 {
+            m.wrote(&program(&format!("large{n}")), MB);
+            assert!(m.written.len() <= MOST_PROGRAMS + 1);
         }
         assert_eq!(m.files[&key(X)].parts.len(), MOST_PARTS);
         assert_eq!(total(&m.drain(0), "a"), (5 * MB, 0));

@@ -105,6 +105,8 @@ pub struct Engine {
     day: u32,
     unsaved: HashMap<AppKey, u64>,
     raised: HashMap<AppKey, Raised>,
+    /// Days that are not normal for an app, until that is saved.
+    odd: Vec<(AppKey, u32)>,
     alerts: Vec<Alert>,
     next_id: u64,
     versions: HashMap<AppKey, String>,
@@ -127,6 +129,7 @@ impl Engine {
             day: 0,
             unsaved: HashMap::new(),
             raised: HashMap::new(),
+            odd: Vec::new(),
             alerts: Vec::new(),
             next_id: 1,
             versions: HashMap::new(),
@@ -306,8 +309,10 @@ impl Engine {
             });
         }
         // A snoozed day is no more normal than any other.
-        let odd = reason.is_some();
-        self.save_with(|store| if odd { store.mark_odd(app, day) } else { Ok(()) });
+        if reason.is_some() {
+            self.odd.push((app.clone(), day));
+        }
+        self.save();
         !snoozed
     }
 
@@ -350,7 +355,7 @@ impl Engine {
 
     /// Save together with one more change: both happen or neither does.
     fn save_with(&mut self, also: impl FnOnce(&Store) -> rusqlite::Result<()>) -> bool {
-        let (day, unsaved) = (self.day, &self.unsaved);
+        let (day, unsaved, odd) = (self.day, &self.unsaved, &self.odd);
         let rewriting = serde_json::to_string(&self.window.keep()).unwrap_or_default();
         let expected = serde_json::to_string(&self.window.expected()).unwrap_or_default();
         let alerts = serde_json::to_string(&self.alerts).unwrap_or_default();
@@ -360,6 +365,9 @@ impl Engine {
         let saved = self.store.atomically(|store| {
             for (app, bytes) in unsaved {
                 store.add_day(app, day, *bytes)?;
+            }
+            for (app, day) in odd {
+                store.mark_odd(app, *day)?;
             }
             store.settle_expected()?;
             store.keep(ALERTS, &alerts)?;
@@ -374,6 +382,7 @@ impl Engine {
             return false;
         }
         self.unsaved.clear();
+        self.odd.clear();
         self.saves += 1;
         true
     }
@@ -383,7 +392,11 @@ impl Engine {
             Request::GetAlerts => Response::Alerts(self.visible_alerts()),
             Request::Expected(id) => {
                 let alert = self.alerts.iter().find(|a| a.id == id).cloned();
-                let before = self.window.clone();
+                let before = (self.window.clone(), self.raised.clone());
+                if let Some(raised) = alert.as_ref().and_then(|a| self.raised.get_mut(&a.app)) {
+                    // What is expected has a limit, and passing it today is news again.
+                    raised.volume = 0;
+                }
                 if let Some(a) = alert.filter(|a| !a.rewrites.is_empty()) {
                     self.window.expect(&a.app, &a.rewrites, a.hours);
                 }
@@ -392,7 +405,7 @@ impl Engine {
                     None => Ok(()),
                 });
                 if answer != Response::Ok {
-                    self.window = before;
+                    (self.window, self.raised) = before;
                 }
                 answer
             }
@@ -401,6 +414,7 @@ impl Engine {
             Request::ShareText(id) => Response::Text(self.share(id)),
             Request::DeleteHistory => {
                 self.unsaved.clear();
+                self.odd.clear();
                 self.alerts.clear();
                 self.window.clear();
                 self.raised.clear();
@@ -778,6 +792,34 @@ mod tests {
             0,
             "three times all 80 GB of that day"
         );
+    }
+    #[test]
+    fn expected_volume_is_heard_again_at_three_times_on_the_same_day() {
+        let mut e = engine();
+        spike(&mut e, 10, 60 * GB);
+        answer(&mut e, Request::Expected, 10);
+        assert_eq!(spike(&mut e, 10, 119 * GB), 0);
+        assert_eq!(spike(&mut e, 10, GB), 1);
+        assert_eq!(spike(&mut e, 10, GB), 0);
+    }
+    #[test]
+    fn a_day_whose_alert_could_not_be_saved_still_does_not_become_normal() {
+        let disk = Restartable::new("odd");
+        let mut e = disk.start();
+        let sql = |text: &str| {
+            rusqlite::Connection::open(&disk.0)
+                .unwrap()
+                .execute_batch(text)
+                .unwrap();
+        };
+        sql("ALTER TABLE odd RENAME TO away");
+        // Reading the history needs the table too, so only the saving fails.
+        sql("CREATE VIEW odd AS SELECT * FROM away");
+        assert_eq!(spike(&mut e, 10, 60 * GB), 1);
+        assert_eq!(e.take_fault(), Some(Code::Save));
+        sql("DROP VIEW odd; ALTER TABLE away RENAME TO odd");
+        assert!(e.save());
+        assert_eq!(e.history(&app("a.exe"), 11), Some(vec![]));
     }
     #[test]
     fn a_volume_alert_names_only_files_rewritten_a_lot() {
