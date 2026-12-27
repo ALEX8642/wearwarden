@@ -49,10 +49,32 @@ Save 'events.txt' {
   Get-WinEvent -FilterHashtable @{LogName='System'; Id=1,41,42,107,506,507,1074,6005,6006,6008; StartTime=$since} -ErrorAction SilentlyContinue |
     Where-Object ProviderName -match 'Kernel-Power|Power-Troubleshooter|EventLog|User32' | Sort-Object TimeCreated | Format-Table TimeCreated, Id, ProviderName -AutoSize
 }
-Copy-Item -Recurse "$env:ProgramData\WearWarden" "$dir\service" -ErrorAction SilentlyContinue -ErrorVariable e1
-Copy-Item -Recurse "$env:APPDATA\WearWarden" "$dir\tray" -ErrorAction SilentlyContinue -ErrorVariable e2
-Copy-Item "$HOME\ww-churn.log" $dir -ErrorAction SilentlyContinue
-"$e1 $e2" | Set-Content -Encoding UTF8 "$dir\copy-errors.txt"
+
+# The service may save while we copy: take the history again if it changed or a save was under way.
+$data = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'WearWarden'
+$db = Join-Path $data 'history.db'
+$copied = $false
+foreach ($try in 1..10) {
+  $before = (Get-Item $db -ErrorAction SilentlyContinue).LastWriteTimeUtc
+  $busy = Test-Path "$db-journal"
+  Copy-Item -Recurse -Force $data "$dir\service" -ErrorAction SilentlyContinue -ErrorVariable e1
+  $after = (Get-Item $db -ErrorAction SilentlyContinue).LastWriteTimeUtc
+  if ($before -and (Test-Path "$dir\service\history.db") -and -not $busy -and -not (Test-Path "$db-journal") -and $before -eq $after) { $copied = $true; break }
+  Remove-Item -Recurse -Force "$dir\service" -ErrorAction SilentlyContinue
+  Start-Sleep 2
+}
+
+# The app's user may not be the administrator running this.
+$user = $HOME
+try {
+  $sid = (Get-Content "$data\config.json" -Raw | ConvertFrom-Json).user_sid
+  $user = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid" -ErrorAction Stop).ProfileImagePath
+} catch { }
+Copy-Item -Recurse "$user\AppData\Roaming\WearWarden" "$dir\tray" -ErrorAction SilentlyContinue -ErrorVariable e2
+foreach ($log in @("$HOME\ww-churn.log", "$user\ww-churn.log") | Select-Object -Unique) {
+  Copy-Item $log $dir -ErrorAction SilentlyContinue
+}
+"history copied while idle: $copied", "$e1 $e2" | Set-Content -Encoding UTF8 "$dir\copy-errors.txt"
 
 $zip = Join-Path $Out "$name.zip"
 Compress-Archive -Path "$dir\*" -DestinationPath $zip -Force

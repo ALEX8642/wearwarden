@@ -94,6 +94,7 @@ impl State {
                     .or_else(|| pointer(&p, "FileKey").and_then(|k| self.by_key.get(&k)));
                 match name {
                     Some(n) => self.totals.write(n, size.into(), end),
+                    None if self.unnamed.len() >= MOST_NAMES && !self.unnamed.contains_key(&object) => {}
                     None => {
                         let u = self.unnamed.entry(object).or_default();
                         u.0 += u64::from(size);

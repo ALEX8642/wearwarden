@@ -51,7 +51,8 @@ pub struct Alert {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Inspect {
     pub app: AppKey,
-    pub pids: Vec<u32>,
+    /// Process ids with when each started, as an id can be reused before the trace begins.
+    pub pids: Vec<(u32, u64)>,
     /// The day it was asked for: the trace can end after midnight.
     pub day: u32,
 }
@@ -67,7 +68,7 @@ pub struct Engine {
     primed: bool,
     day: u32,
     unsaved: HashMap<AppKey, u64>,
-    pids: HashMap<AppKey, Vec<u32>>,
+    pids: HashMap<AppKey, Vec<(u32, u64)>>,
     inspected_today: HashSet<AppKey>,
     excluded_looked: HashMap<AppKey, u32>,
     ticks: u32,
@@ -185,7 +186,10 @@ impl Engine {
         }
         self.pids.clear();
         for s in samples {
-            self.pids.entry(s.app.clone()).or_default().push(s.pid);
+            self.pids
+                .entry(s.app.clone())
+                .or_default()
+                .push((s.pid, s.started));
         }
         let new = self.accumulator.add(samples);
         if !self.primed {
@@ -279,7 +283,13 @@ impl Engine {
         alerts
     }
 
-    pub fn save(&mut self) {
+    /// Whether everything was saved.
+    pub fn save(&mut self) -> bool {
+        self.save_with(|_| Ok(()))
+    }
+
+    /// Save together with one more change: both happen or neither does.
+    fn save_with(&mut self, also: impl FnOnce(&Store) -> rusqlite::Result<()>) -> bool {
         let (day, unsaved, first_run_done) = (self.day, &self.unsaved, self.first_run_done);
         let alerts = serde_json::to_string(&self.alerts).unwrap_or_default();
         let saved = self.store.atomically(|store| {
@@ -290,15 +300,17 @@ impl Engine {
             if first_run_done {
                 store.set_flag(FIRST_RUN_DONE)?;
             }
-            store.keep(ALERTS, &alerts)
+            store.keep(ALERTS, &alerts)?;
+            also(store)
         });
         // Anything that fails to save stays in memory for next time.
         if saved.is_err() {
             self.fault.set(Some(Code::Save));
-            return;
+            return false;
         }
         self.unsaved.clear();
         self.saves += 1;
+        true
     }
 
     pub fn handle(&mut self, request: Request, day: u32) -> Response {
@@ -308,6 +320,7 @@ impl Engine {
                 store.set_expected(&a.app, a.today, !a.rewrites.is_empty())
             }),
             Request::Snooze(id) => self.answer(id, |store, a| store.snooze(&a.app, day + 7)),
+            Request::Dismiss(id) => self.answer(id, |_, _| Ok(())),
             Request::ShareText(id) => Response::Text(self.share(id)),
             Request::DeleteHistory => {
                 self.unsaved.clear();
@@ -349,13 +362,11 @@ impl Engine {
             return Response::Error("no such alert".into());
         };
         let alert = self.alerts.remove(at);
-        match act(&self.store, &alert) {
-            Ok(()) => {
-                self.save();
-                Response::Ok
-            }
-            Err(e) => Response::Error(e.to_string()),
+        if self.save_with(|store| act(store, &alert)) {
+            return Response::Ok;
         }
+        self.alerts.insert(at, alert);
+        Response::Error("could not be saved".into())
     }
 
     fn total(&self, app: &AppKey, day: u32) -> u64 {
@@ -419,7 +430,7 @@ impl Engine {
             .map(str::to_string)
             .chain([stem])
             .collect();
-        let mut days = self.store.history(&alert.app, self.day).unwrap_or_default();
+        let mut days = self.store.history(&alert.app, alert.day).unwrap_or_default();
         days.push(alert.today);
         let mut locations: Vec<String> = alert
             .rewrites
@@ -486,7 +497,7 @@ mod tests {
     fn job(day: u32) -> Inspect {
         Inspect {
             app: app("a.exe"),
-            pids: vec![1],
+            pids: vec![(1, 1)],
             day,
         }
     }
@@ -534,6 +545,63 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
     #[test]
+    fn an_alert_stays_when_its_answer_cannot_be_saved() {
+        let disk = Restartable::new("unanswered");
+        let mut e = disk.start();
+        spike(&mut e, 60 * GB);
+        e.inspected(&job(10), vec![]);
+        rusqlite::Connection::open(&disk.0)
+            .unwrap()
+            .execute_batch("DROP TABLE mutes")
+            .unwrap();
+        let id = alerts(&mut e)[0].id;
+        assert!(matches!(e.handle(Request::Expected(id), 10), Response::Error(_)));
+        assert_eq!(alerts(&mut e).len(), 1);
+    }
+    #[test]
+    fn a_dismissal_that_cannot_be_saved_is_not_done() {
+        let disk = Restartable::new("undismissed");
+        let mut e = disk.start();
+        spike(&mut e, 60 * GB);
+        e.inspected(&job(10), vec![]);
+        rusqlite::Connection::open(&disk.0)
+            .unwrap()
+            .execute_batch("DROP TABLE kept")
+            .unwrap();
+        let id = alerts(&mut e)[0].id;
+        assert!(matches!(e.handle(Request::Dismiss(id), 10), Response::Error(_)));
+        assert!(matches!(e.handle(Request::Snooze(id), 10), Response::Error(_)));
+        assert_eq!(alerts(&mut e).len(), 1);
+        let muted = e.store.is_muted(&app("a.exe"), 11, 60 * GB, false).unwrap();
+        assert!(!muted, "nothing is half done");
+    }
+    #[test]
+    fn sharing_after_midnight_counts_the_alert_day_once() {
+        let mut e = engine();
+        let mut total = 0;
+        day_of(&mut e, 1, &mut total, 0);
+        for day in 1..3 {
+            day_of(&mut e, day, &mut total, GB);
+        }
+        day_of(&mut e, 3, &mut total, 60 * GB);
+        e.inspected(&job(3), vec![]);
+        let id = alerts(&mut e)[0].id;
+        let before = e.handle(Request::ShareText(id), 3);
+        e.tick(4, &[p(1, "a.exe", total)]);
+        assert_eq!(e.handle(Request::ShareText(id), 4), before);
+    }
+    #[test]
+    fn a_dismissed_alert_goes_but_rewriting_is_heard_again() {
+        let mut e = engine();
+        spike(&mut e, 60 * GB);
+        e.inspected(&job(10), rewriting());
+        let id = alerts(&mut e)[0].id;
+        assert_eq!(e.handle(Request::Dismiss(id), 10), Response::Ok);
+        assert!(alerts(&mut e).is_empty());
+        e.inspected(&job(11), rewriting());
+        assert_eq!(alerts(&mut e).len(), 1);
+    }
+    #[test]
     fn what_was_written_before_start_is_not_counted() {
         let mut e = engine();
         assert!(e.tick(10, &[p(1, "a.exe", 900 * GB)]).is_empty());
@@ -547,7 +615,7 @@ mod tests {
             first,
             vec![Inspect {
                 app: app("a.exe"),
-                pids: vec![1],
+                pids: vec![(1, 1)],
                 day: 10
             }]
         );
