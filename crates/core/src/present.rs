@@ -24,19 +24,26 @@ fn amount(alert: &Alert, bytes: u64) -> String {
     format!("{least}{}", size(bytes))
 }
 
+/// Whether how much it wrote is news, and not only that it was the same files.
+pub fn is_about_volume(alert: &Alert) -> bool {
+    alert.reason.is_some() || !alert.rewriting
+}
+
 pub fn alert_sentence(alert: &Alert) -> String {
     let program = &alert.app.program;
-    if alert.reason.is_none() && alert.rewriting {
+    if !is_about_volume(alert) {
         let rewritten = amount(alert, alert.rewritten);
-        return format!("{program} rewrote the same files over and over: {rewritten} in a day of use.");
+        return format!(
+            "{program} keeps saving the same files again and again: {rewritten} in the last 24 hours this PC was on."
+        );
     }
-    let mut text = format!("{program} wrote {} today", amount(alert, alert.today));
+    let mut text = format!("{program} wrote {} in a day", amount(alert, alert.today));
     if let Some(typical) = alert.typical {
-        text += &format!("; it normally writes about {} a day", size(typical));
+        text += &format!("; it normally writes about {}", size(typical));
     }
     if let Some(r) = alert.rewrites.first() {
         text += &format!(
-            ", and rewrote a {} file {} times over",
+            ", and rewrote the same {} {} times over",
             size(r.size),
             r.written / r.size.max(1)
         );
@@ -57,14 +64,13 @@ pub fn alert_text(alert: &Alert) -> AlertText {
     const LISTED: usize = 5;
     let program = &alert.app.program;
     let mut body = Vec::new();
-    // With no volume reason, the rewriting is the news and the total only context.
-    let heading = if alert.reason.is_some() {
-        format!("{program} wrote {} today", amount(alert, alert.today))
+    let volume = is_about_volume(alert);
+    let heading = if volume {
+        format!("{program} wrote {} in a day", amount(alert, alert.today))
     } else {
-        body.push(format!("It wrote {} today.", amount(alert, alert.today)));
-        format!("{program} keeps rewriting the same files")
+        format!("{program} keeps saving the same files again and again")
     };
-    if let Some(typical) = alert.typical {
+    if let Some(typical) = alert.typical.filter(|_| volume) {
         body.push(format!("It normally writes about {} a day.", size(typical)));
     }
     body.push(match &alert.app.publisher {
@@ -74,19 +80,22 @@ pub fn alert_text(alert: &Alert) -> AlertText {
     if alert.hours > 0 && !alert.rewrites.is_empty() {
         let rewritten = amount(alert, alert.rewritten);
         body.push(format!(
-            "\nIn the last 24 hours this PC was on, it replaced {rewritten} it had already written:"
+            "\nIn the last 24 hours this PC was on, it wrote {rewritten} over what was already there:"
         ));
     }
     for r in alert.rewrites.iter().take(LISTED) {
         let name = r.path.rsplit('\\').next().unwrap_or(&r.path);
         body.push(format!(
-            "  \u{2022}  {name}: {} into a {} file",
-            size(r.written),
+            "  \u{2022}  {name}: {} into the same {}",
+            amount(alert, r.written),
             size(r.size)
         ));
     }
     if let Some(more @ 1..) = alert.rewrites.len().checked_sub(LISTED) {
         body.push(format!("  \u{2022}  and {more} more"));
+    }
+    if alert.rewriting {
+        body.push("\nIf you can do without the program, closing or removing it stops this.".into());
     }
     let paths: Vec<&str> = alert.rewrites.iter().map(|r| r.path.as_str()).collect();
     AlertText {
@@ -326,13 +335,13 @@ mod tests {
         let text = alert_sentence(&alert(vec![]));
         assert_eq!(
             text,
-            "a.exe wrote 31 GB today; it normally writes about 200 MB a day."
+            "a.exe wrote 31 GB in a day; it normally writes about 200 MB."
         );
     }
     #[test]
     fn alert_mentions_rewriting_and_never_claims_ssd_writes() {
         let text = alert_sentence(&alert(vec![rewrite()]));
-        assert!(text.contains("rewrote a 40 MB file 750 times over"), "{text}");
+        assert!(text.contains("rewrote the same 40 MB 750 times over"), "{text}");
         assert!(!text.contains("SSD"));
         assert_eq!(text.matches(". ").count(), 0);
     }
@@ -342,26 +351,27 @@ mod tests {
         (a.reason, a.rewriting, a.rewritten, a.hours) = (None, true, 2_400_000_000, 6);
         assert_eq!(
             alert_sentence(&a),
-            "a.exe rewrote the same files over and over: 2.4 GB in a day of use."
+            "a.exe keeps saving the same files again and again: 2.4 GB in the last 24 hours this PC was on."
         );
         a.at_least = true;
         assert!(alert_sentence(&a).contains("at least 2.4 GB"));
         let text = alert_text(&a);
-        assert!(text.body.contains("wrote at least 31 GB today"), "{}", text.body);
-        assert!(text.body.contains("replaced at least 2.4 GB"), "{}", text.body);
+        assert!(text.body.contains("wrote at least 2.4 GB over"), "{}", text.body);
+        assert!(text.body.contains("x.json: at least 30 GB into"), "{}", text.body);
+        assert!(!text.body.contains("normally"), "{}", text.body);
     }
     #[test]
     fn the_alert_window_names_files_and_keeps_their_folders_apart() {
         let text = alert_text(&alert(vec![rewrite(); 7]));
-        assert_eq!(text.heading, "a.exe wrote 31 GB today");
+        assert_eq!(text.heading, "a.exe wrote 31 GB in a day");
         assert!(text.body.contains("normally writes about 200 MB a day"));
-        assert!(text.body.contains("x.json: 30 GB into a 40 MB file"));
+        assert!(text.body.contains("x.json: 30 GB into the same 40 MB"));
         assert!(text.body.contains("and 2 more") && !text.body.contains(r"C:\"));
         assert_eq!(text.paths.lines().count(), 7);
         let mut quiet = alert(vec![rewrite()]);
-        quiet.reason = None;
+        (quiet.reason, quiet.rewriting) = (None, true);
         let text = alert_text(&quiet);
-        assert_eq!(text.heading, "a.exe keeps rewriting the same files");
+        assert_eq!(text.heading, "a.exe keeps saving the same files again and again");
         assert!(!text.body.contains("more"));
     }
     #[test]

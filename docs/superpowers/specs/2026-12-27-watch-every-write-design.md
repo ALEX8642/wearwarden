@@ -43,13 +43,17 @@ time while Windows went on queuing events.
 3. Short traces at random times. Cheaper, but the cost is already low, and it can only estimate.
 
 ## How it works
+**What counts as rewritten.** The furthest position written to in a file is remembered, not its length. When a program
+wrote more than 20 times as many bytes as that, in the last 24 hours of use, it must have gone over the same place
+again and again, and all those bytes count. Adding to the end of a file never does. Files are never opened to find out.
+
 **Counting.** The service keeps one trace open and adds up, per program, bytes written to files and bytes rewritten.
 Only files on a drive letter count. A file deleted or replaced by a rename keeps counting towards its
 program, so writing a new temporary file each time does not hide rewriting. Memory limits are fixed: files being
 rewritten are kept in preference to the rest, and what is dropped still counts in its program's total.
 
 **Rewriting rule.** Over the last 24 hours the PC was awake, a program rewrote at least 2 GB, with at least 50 MB in
-each of 6 different hours. Awake hours, so that a PC used for a few hours each evening is covered too.
+each of 6 different hours, and is still at it: 50 MB in the hour of the alert. It alerts again after 20 hours. Awake hours, so that a PC used for a few hours each evening is covered too.
 The rule never learns: rewriting does not become normal by going on for long.
 
 **Volume rule.** Stays as it is, but uses bytes written to files instead of all I/O. Days that raised an alert the user
@@ -57,12 +61,13 @@ did not call expected no longer count towards what is normal.
 
 **"Expected".** For rewriting, it covers the files in the alert at the rate they had. Numbers in names are ignored,
 as Intel's moved from `w-000011.db` to `w-000012.db`. Other files, or three times the rate, alert again. For volume, it
-covers the whole day's total rather than the part seen when the user answered.
+covers the whole day's total rather than the part seen when the user answered, up to three times that part.
+With more than 20 kinds of file, their folders are remembered instead, or the whole program.
 
-**Lost events and standby.** The service checks for lost events every minute. After a loss it restarts the trace and
-finds the names of open files again. Figures are then shown as "at least". Losing events can only make a program look
-better, never worse. The trace is paused in standby if Windows tells the service in time; otherwise a small cap on
-the backlog keeps it off the disk.
+**Lost events and standby.** The service checks for lost events every 15 seconds. After a loss it finds the names of
+open files again, and restarts the trace if that was a while ago. Figures are then shown as "at least". Losing events can only make a program look
+better, never worse. The trace is paused in standby if Windows tells the service in time; otherwise Windows
+queues events in a file whose size it limits itself. That loses events, which is noticed.
 
 **Saving.** Per program and hour, only totals, at the moments already used for saving. File paths are saved only in
 alerts, as now, and for files the user called expected. PRIVACY.md gets that last point.

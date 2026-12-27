@@ -1,19 +1,19 @@
 //! Watch every file write for as long as the service runs.
 use crate::{
     handles,
-    sample_win::{is_still, process},
+    sample_win::image,
     util::{from_wide, wide},
 };
 use ferrisetw::{
     parser::{Parser, Pointer},
-    provider::Provider,
+    provider::{EventFilter, Provider},
     schema_locator::SchemaLocator,
-    trace::{TraceProperties, UserTrace},
+    trace::{TraceProperties, TraceTrait, UserTrace},
     EventRecord,
 };
 use std::{
     collections::{HashMap, HashSet},
-    fs, mem,
+    mem,
     sync::{
         mpsc::{Receiver, RecvTimeoutError},
         Arc, Mutex, MutexGuard,
@@ -33,20 +33,47 @@ use windows_sys::Win32::{Storage::FileSystem::QueryDosDeviceW, System::Diagnosti
 /// The installer stops this session by name.
 const SESSION: &str = "wearwarden-inspect";
 const KERNEL_FILE: &str = "EDD08927-9CC4-4E65-B970-C2560FB5C289";
-// FILENAME | FILEIO | CREATE | WRITE | RENAME_SETLINK_PATH
-const KEYWORDS: u64 = 0x10 | 0x20 | 0x80 | 0x200 | 0x800;
+// FILEIO | CREATE | WRITE | RENAME_SETLINK_PATH
+const FILE_KEYWORDS: u64 = 0x20 | 0x80 | 0x200 | 0x800;
+const CREATE: u16 = 12;
+const CLOSE: u16 = 14;
+const WRITE: u16 = 16;
+const RENAME: u16 = 27;
+/// The keywords bring many more kinds, such as every read.
+const FILE_EVENTS: [u16; 4] = [CREATE, CLOSE, WRITE, RENAME];
+const KERNEL_PROCESS: &str = "22FB2CD6-0E7B-422B-A0C7-2FAD1FD0E716";
+const PROCESS_KEYWORD: u64 = 0x10;
+const START: u16 = 1;
+const STOP: u16 = 2;
+
 const LOOK_EVERY: Duration = Duration::from_secs(15);
+/// Looks without a single event before the trace is taken to be dead, or a lookup to be stuck.
+const TOO_MANY_LOOKS: u32 = 20;
+/// Lookups that got stuck, each holding a thread, before no more are tried.
+const MOST_STUCK: u32 = 3;
+/// How often a name is looked for, at growing intervals.
+const TRIES: u32 = 5;
 /// The least time between restarts of a trace that keeps losing events.
 const RESTART_AFTER: Duration = Duration::from_secs(300);
 const RETRY_AFTER: Duration = Duration::from_secs(300);
 /// Longest wait for Windows to say that the PC woke up.
 const LONGEST_PAUSE: Duration = Duration::from_secs(600);
-/// Bounds memory if vast numbers of files are open.
-const MOST_NAMES: usize = 20_000;
+// These bound memory whatever programs do.
+const MOST_NAMES: usize = 40_000;
+const LONGEST_PATH: usize = 512;
 
 pub enum Power {
     Suspend,
     Resume,
+}
+
+/// Where a write went.
+enum Place {
+    File(String),
+    /// A file whose name is too long or could not be found: its bytes count for the program only.
+    Nameless,
+    /// The network, or a drive without a letter.
+    Elsewhere,
 }
 
 /// Writes to a file that is not named yet.
@@ -54,18 +81,20 @@ struct Unnamed {
     program: Program,
     bytes: u64,
     end: u64,
-    /// Its name was looked for and not found.
-    asked: bool,
+    tries: u32,
+    /// Looks to skip before trying again.
+    wait: u32,
 }
 
 #[derive(Default)]
 struct State {
-    /// Open files by kernel object. `None` for what is not on a drive with a letter.
-    names: HashMap<usize, Option<String>>,
-    by_key: HashMap<usize, Option<String>>,
+    /// Counts sessions: events of an earlier one can still arrive late.
+    session: u32,
+    /// Open files by kernel object.
+    names: HashMap<usize, Place>,
     unnamed: HashMap<usize, Unnamed>,
-    /// Who a process id is, and when that process started. `None` if it cannot be told.
-    programs: HashMap<u32, Option<(u64, Program)>>,
+    /// Who a process id is, or `None` if it cannot be told.
+    programs: HashMap<u32, Option<Program>>,
     drives: Vec<(String, String)>,
     filter: WriteFilter,
     meter: Meter,
@@ -89,68 +118,84 @@ pub fn hour() -> u32 {
 }
 
 impl State {
-    /// The path as people see it, if it is on a drive with a letter.
-    fn on_a_drive(&self, path: &str) -> Option<String> {
-        let path = dos_path(path, &self.drives);
-        (path.as_bytes().get(1..3) == Some(b":\\")).then_some(path)
-    }
-
-    fn program(&mut self, pid: u32) -> Option<Program> {
-        self.programs
-            .entry(pid)
-            .or_insert_with(|| process(pid).map(|p| (p.started, p.image.into())))
-            .as_ref()
-            .map(|(_, program)| program.clone())
-    }
-
-    fn event(&mut self, record: &EventRecord, locator: &SchemaLocator) {
-        let id = record.event_id();
-        if !matches!(id, 10 | 12 | 16 | 27) {
-            return;
+    /// `None` for part of a path, which says nothing without the folder it is in.
+    fn place(&self, path: &str) -> Option<Place> {
+        if path.len() > LONGEST_PATH {
+            return Some(Place::Nameless);
         }
+        let path = dos_path(path, &self.drives);
+        if path.as_bytes().get(1..3) == Some(b":\\") {
+            return Some(Place::File(path));
+        }
+        path.starts_with('\\').then_some(Place::Elsewhere)
+    }
+
+    fn file_event(&mut self, record: &EventRecord, locator: &SchemaLocator) {
         let Ok(schema) = locator.event_schema(record) else {
             return;
         };
         let p = Parser::create(record, &schema);
-        match id {
-            10 => {
-                if let (Some(k), Ok(n)) = (pointer(&p, "FileKey"), p.try_parse::<String>("FileName")) {
-                    if self.by_key.len() >= MOST_NAMES {
-                        self.by_key.clear();
-                    }
-                    let name = self.on_a_drive(&n);
-                    self.by_key.insert(k, name);
-                }
-            }
-            12 => {
-                if let (Some(o), Ok(n)) = (pointer(&p, "FileObject"), p.try_parse::<String>("FileName")) {
+        let Some(object) = pointer(&p, "FileObject") else {
+            return;
+        };
+        match record.event_id() {
+            CREATE => {
+                // Object addresses are used again, so what was known of this one is over.
+                self.closed(object);
+                if let Ok(name) = p.try_parse::<String>("FileName") {
                     if self.names.len() >= MOST_NAMES {
                         // Files still open are looked up again when next written.
                         self.names.clear();
                     }
-                    // A new open reuses object addresses, so always replace.
-                    let name = self.on_a_drive(&n);
-                    self.names.insert(o, name);
-                    self.unnamed.remove(&o);
+                    if let Some(place) = self.place(&name) {
+                        self.names.insert(object, place);
+                    }
                 }
             }
-            16 => self.write(record.process_id(), &p),
-            27 => {
-                if let (Some(o), Ok(to)) = (pointer(&p, "FileObject"), p.try_parse::<String>("FilePath")) {
-                    let to = self.on_a_drive(&to);
-                    if let (Some(Some(from)), Some(to)) = (self.names.get(&o), &to) {
+            CLOSE => self.closed(object),
+            WRITE => self.write(record.process_id(), object, &p),
+            RENAME => {
+                if let Ok(to) = p.try_parse::<String>("FilePath") {
+                    let to = self.place(&to).unwrap_or(Place::Nameless);
+                    if let (Some(Place::File(from)), Place::File(to)) = (self.names.get(&object), &to) {
                         self.meter.rename(from, to);
                     }
-                    self.names.insert(o, to);
+                    self.names.insert(object, to);
                 }
             }
             _ => {}
         }
     }
 
-    fn write(&mut self, pid: u32, p: &Parser) {
-        let (Some(object), Ok(size), Ok(offset), Ok(flags)) = (
-            pointer(p, "FileObject"),
+    fn process_event(&mut self, record: &EventRecord, locator: &SchemaLocator) {
+        let Ok(schema) = locator.event_schema(record) else {
+            return;
+        };
+        let p = Parser::create(record, &schema);
+        let Ok(pid) = p.try_parse::<u32>("ProcessID") else {
+            return;
+        };
+        // Windows uses ids again, so whoever had this one is gone.
+        self.programs.remove(&pid);
+        if record.event_id() == START {
+            if let Ok(image) = p.try_parse::<String>("ImageName") {
+                if image.starts_with('\\') && image.len() <= LONGEST_PATH {
+                    let image = dos_path(&image, &self.drives);
+                    self.programs.insert(pid, Some(image.into()));
+                }
+            }
+        }
+    }
+
+    fn closed(&mut self, object: usize) {
+        self.names.remove(&object);
+        if let Some(u) = self.unnamed.remove(&object) {
+            self.meter.wrote(&u.program, u.bytes);
+        }
+    }
+
+    fn write(&mut self, pid: u32, object: usize, p: &Parser) {
+        let (Ok(size), Ok(offset), Ok(flags)) = (
             p.try_parse::<u32>("IOSize"),
             p.try_parse::<u64>("ByteOffset"),
             p.try_parse::<u32>("IOFlags"),
@@ -160,69 +205,146 @@ impl State {
         if !self.filter.accept(object, offset, size, flags) {
             return;
         }
-        let Some(program) = self.program(pid) else {
+        let program = self
+            .programs
+            .entry(pid)
+            .or_insert_with(|| image(pid).map(Program::from));
+        let Some(program) = program.clone() else {
             return;
         };
-        let (bytes, end) = (u64::from(size), offset.saturating_add(size.into()));
-        let name = self
-            .names
-            .get(&object)
-            .or_else(|| pointer(p, "FileKey").and_then(|k| self.by_key.get(&k)));
-        match name {
-            Some(Some(path)) => self.meter.write(&program, path, bytes, end, self.hour),
-            Some(None) => {}
+        let bytes = u64::from(size);
+        // Negative offsets stand for "at the end" and "where the file was left".
+        let end = i64::try_from(offset)
+            .is_ok()
+            .then(|| offset.saturating_add(bytes));
+        match self.names.get(&object) {
+            Some(Place::File(path)) => self.meter.write(&program, path, bytes, end, self.hour),
+            Some(Place::Nameless) => self.meter.wrote(&program, bytes),
+            Some(Place::Elsewhere) => {}
             None => {
-                if self.unnamed.len() >= MOST_NAMES && !self.unnamed.contains_key(&object) {
-                    self.unnamed.clear();
+                let known = self.unnamed.get(&object);
+                if known.map_or(self.unnamed.len() >= MOST_NAMES, |u| u.program != program) {
+                    self.meter.wrote(&program, bytes);
+                    return;
                 }
                 let u = self.unnamed.entry(object).or_insert(Unnamed {
                     program,
                     bytes: 0,
                     end: 0,
-                    asked: false,
+                    tries: 0,
+                    wait: 0,
                 });
                 u.bytes = u.bytes.saturating_add(bytes);
-                u.end = u.end.max(end);
+                u.end = u.end.max(end.unwrap_or(u.end.saturating_add(bytes)));
             }
         }
     }
 
-    /// Names found for `asked`, and the lengths of files that look rewritten.
+    /// Files whose name is to be looked for now.
+    fn nameless(&mut self) -> HashSet<usize> {
+        let mut due = HashSet::new();
+        for (object, u) in &mut self.unnamed {
+            if u.wait == 0 {
+                due.insert(*object);
+            }
+            u.wait = u.wait.saturating_sub(1);
+        }
+        due
+    }
+
     fn learn(&mut self, found: Found) {
+        let Some(mut names) = found.names else {
+            return;
+        };
         for object in found.asked {
-            let Some(name) = found.names.get(&object) else {
-                if let Some(u) = self.unnamed.get_mut(&object) {
-                    u.asked = true;
+            if let Some(name) = names.remove(&object) {
+                let place = self.place(&name).unwrap_or(Place::Elsewhere);
+                // Without it here, the object is another file by now.
+                if let Some(u) = self.unnamed.remove(&object) {
+                    match &place {
+                        Place::File(path) => {
+                            self.meter
+                                .write(&u.program, path, u.bytes, Some(u.end), self.hour);
+                        }
+                        Place::Nameless => self.meter.wrote(&u.program, u.bytes),
+                        Place::Elsewhere => {}
+                    }
+                    self.names.insert(object, place);
                 }
-                continue;
-            };
-            let name = self.on_a_drive(name);
-            if let Some(u) = self.unnamed.remove(&object) {
-                if let Some(path) = &name {
-                    self.meter.write(&u.program, path, u.bytes, u.end, self.hour);
+            } else if let Some(u) = self.unnamed.get_mut(&object) {
+                u.tries += 1;
+                u.wait = 1 << u.tries;
+                if u.tries >= TRIES {
+                    self.give_up(object);
                 }
-                // Otherwise the object is another file by now.
-                self.names.entry(object).or_insert(name);
             }
-        }
-        for (path, length) in found.lengths {
-            self.meter.sized(&path, length);
         }
     }
 
-    /// What was known about open files is no longer certain.
-    fn forget_files(&mut self) {
+    fn give_up(&mut self, object: usize) {
+        if self.unnamed.contains_key(&object) {
+            self.closed(object);
+            self.names.insert(object, Place::Nameless);
+        }
+    }
+
+    /// What was known about open files and processes is no longer certain.
+    fn forget(&mut self) {
         self.names.clear();
-        self.by_key.clear();
-        self.unnamed.clear();
+        for (_, u) in mem::take(&mut self.unnamed) {
+            self.meter.wrote(&u.program, u.bytes);
+        }
+        self.programs.clear();
         self.filter = WriteFilter::default();
     }
 }
 
 struct Found {
     asked: HashSet<usize>,
-    names: HashMap<usize, String>,
-    lengths: Vec<(String, u64)>,
+    /// `None` if Windows gave no list of open files.
+    names: Option<HashMap<usize, String>>,
+}
+
+/// Finds names of files that were already open. That can hang, so it is done apart.
+#[derive(Default)]
+struct Namer {
+    lookup: Lookup<Found>,
+    asked: HashSet<usize>,
+    looks: u32,
+    stuck: u32,
+}
+
+impl Namer {
+    fn look(&mut self, watch: &Watch) {
+        if !self.lookup.busy() {
+            let asked = watch.state().nameless();
+            if self.stuck >= MOST_STUCK {
+                let mut s = watch.state();
+                asked.into_iter().for_each(|object| s.give_up(object));
+                return;
+            }
+            if asked.is_empty() {
+                return;
+            }
+            self.asked.clone_from(&asked);
+            self.lookup.start(move || Found {
+                names: handles::names(&asked),
+                asked,
+            });
+        }
+        if let Some(found) = self.lookup.take(Duration::from_secs(1)) {
+            watch.state().learn(found);
+        }
+        self.looks = if self.lookup.busy() { self.looks + 1 } else { 0 };
+        if self.looks >= TOO_MANY_LOOKS {
+            recorder::fault(Code::Trace, None);
+            self.stuck += 1;
+            self.looks = 0;
+            self.lookup = Lookup::default();
+            let mut s = watch.state();
+            self.asked.drain().for_each(|object| s.give_up(object));
+        }
+    }
 }
 
 impl Watch {
@@ -230,24 +352,31 @@ impl Watch {
         self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// What programs wrote since the last call, and whether some of it was missed.
-    pub fn drain(&self) -> (Vec<Drained>, bool) {
+    /// What programs wrote since the last call, and whether some of it was missed. What was written
+    /// before the hour `since` no longer matters.
+    pub fn drain(&self, since: u32) -> (Vec<Drained>, bool) {
         let mut s = self.state();
         s.hour = hour();
-        let hour = s.hour;
-        (s.meter.drain(hour), mem::take(&mut s.lost))
+        (s.meter.drain(since), mem::take(&mut s.lost))
     }
 
     /// Keep watching. Returns only if `power` closes, when the service is ending.
     pub fn run(&self, power: &Receiver<Power>) {
+        let mut namer = Namer::default();
         loop {
-            match self.session(power) {
+            match self.session(power, &mut namer) {
                 Ok(true) => {}
                 Ok(false) => return,
                 Err(()) => {
+                    self.state().lost = true;
                     recorder::fault(Code::Trace, None);
                     recorder::set_working("trace", false);
-                    if let Err(RecvTimeoutError::Disconnected) = power.recv_timeout(RETRY_AFTER) {
+                    let ending = match power.recv_timeout(RETRY_AFTER) {
+                        Ok(Power::Suspend) => wait_for_resume(power),
+                        Ok(Power::Resume) | Err(RecvTimeoutError::Timeout) => false,
+                        Err(RecvTimeoutError::Disconnected) => true,
+                    };
+                    if ending {
                         return;
                     }
                 }
@@ -255,21 +384,42 @@ impl Watch {
         }
     }
 
+    /// A provider that reports only these events, to `heard`.
+    fn provider(
+        &self,
+        guid: &str,
+        keywords: u64,
+        events: &'static [u16],
+        heard: fn(&mut State, &EventRecord, &SchemaLocator),
+    ) -> Provider {
+        let shared = self.clone();
+        let session = self.state().session;
+        Provider::by_guid(guid)
+            .any(keywords)
+            .add_filter(EventFilter::ByEventIds(events.to_vec()))
+            .add_callback(move |record: &EventRecord, locator: &SchemaLocator| {
+                // Where Windows does not filter, most events are of other kinds.
+                if events.contains(&record.event_id()) {
+                    let mut s = shared.state();
+                    if s.session == session {
+                        heard(&mut s, record, locator);
+                    }
+                }
+            })
+            .build()
+    }
+
     /// One trace, until it should be started again. `false` when the service is ending.
-    fn session(&self, power: &Receiver<Power>) -> Result<bool, ()> {
+    fn session(&self, power: &Receiver<Power>, namer: &mut Namer) -> Result<bool, ()> {
         handles::enable_debug_privilege();
         stop_stale();
         {
             let mut s = self.state();
-            s.forget_files();
+            s.session += 1;
+            s.forget();
             s.drives = drives();
             s.hour = hour();
         }
-        let shared = self.clone();
-        let provider = Provider::by_guid(KERNEL_FILE)
-            .any(KEYWORDS)
-            .add_callback(move |r: &EventRecord, l: &SchemaLocator| shared.state().event(r, l))
-            .build();
         let trace = UserTrace::new()
             .named(SESSION.to_string())
             .set_trace_properties(TraceProperties {
@@ -278,95 +428,67 @@ impl Watch {
                 max_buffer: 96,
                 ..Default::default()
             })
-            .enable(provider)
+            .enable(self.provider(KERNEL_FILE, FILE_KEYWORDS, &FILE_EVENTS, State::file_event))
+            .enable(self.provider(
+                KERNEL_PROCESS,
+                PROCESS_KEYWORD,
+                &[START, STOP],
+                State::process_event,
+            ))
             .start_and_process()
             .map_err(|_| ())?;
         recorder::set_working("trace", true);
         let started = Instant::now();
-        let mut lookup = Lookup::default();
-        let mut waiting = 0;
         let mut lost_before = 0;
+        let (mut handled, mut silent) = (0, 0);
         loop {
-            let ending = match power.recv_timeout(LOOK_EVERY) {
+            match power.recv_timeout(LOOK_EVERY) {
                 Ok(Power::Suspend) => {
                     // Windows would go on queuing events, on disk once memory is full.
                     let _ = trace.stop();
                     recorder::debug("trace paused", 1);
                     return Ok(!wait_for_resume(power));
                 }
-                Ok(Power::Resume) | Err(RecvTimeoutError::Timeout) => false,
-                Err(RecvTimeoutError::Disconnected) => true,
-            };
-            if ending {
-                let _ = trace.stop();
-                return Ok(false);
+                Ok(Power::Resume) | Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    let _ = trace.stop();
+                    return Ok(false);
+                }
             }
             // Only a session that was stopped from outside cannot be asked.
             let lost = events_lost().ok_or(())?;
             if lost > lost_before {
                 recorder::debug("events lost", lost - lost_before);
                 lost_before = lost;
-                self.state().lost = true;
+                let mut s = self.state();
+                s.lost = true;
+                // An open file may have been missed, and its object now be another file.
+                s.forget();
+                drop(s);
                 if started.elapsed() >= RESTART_AFTER {
                     let _ = trace.stop();
                     return Ok(true);
                 }
-                // An open file may have been missed, and its object now be another file.
-                self.state().forget_files();
             }
-            self.look(&mut lookup);
-            waiting = if lookup.busy() { waiting + 1 } else { 0 };
-            if waiting == 20 {
-                recorder::fault(Code::Trace, None);
+            silent = if trace.events_handled() == handled {
+                silent + 1
+            } else {
+                0
+            };
+            handled = trace.events_handled();
+            if silent >= TOO_MANY_LOOKS {
+                recorder::debug("trace went silent", 1);
+                self.state().lost = true;
+                let _ = trace.stop();
+                return Ok(true);
             }
-        }
-    }
-
-    /// The slow part, done apart and without the lock, as events queue up while it is held.
-    fn look(&self, lookup: &mut Lookup<Found>) {
-        let processes: Vec<(u32, u64)> = {
-            let mut s = self.state();
-            s.drives = drives();
-            s.hour = hour();
-            s.programs.retain(|_, p| p.is_some());
-            s.programs
-                .iter()
-                .filter_map(|(pid, p)| Some((*pid, p.as_ref()?.0)))
-                .collect()
-        };
-        let ended: Vec<u32> = processes
-            .into_iter()
-            .filter(|(pid, started)| !is_still(*pid, *started))
-            .map(|(pid, _)| pid)
-            .collect();
-        let (asked, unsized_files) = {
-            let mut s = self.state();
-            for pid in ended {
-                s.programs.remove(&pid);
+            {
+                let mut s = self.state();
+                s.drives = drives();
+                s.hour = hour();
+                s.programs.retain(|_, p| p.is_some());
             }
-            let asked: HashSet<usize> = s
-                .unnamed
-                .iter()
-                .filter(|(_, u)| !u.asked)
-                .map(|(object, _)| *object)
-                .collect();
-            (asked, s.meter.unsized_files())
-        };
-        if !asked.is_empty() || !unsized_files.is_empty() {
-            lookup.start(move || Found {
-                names: handles::names(&asked),
-                asked,
-                lengths: unsized_files
-                    .into_iter()
-                    .map(|path| {
-                        let length = fs::symlink_metadata(&path).map_or(0, |m| m.len());
-                        (path, length)
-                    })
-                    .collect(),
-            });
-        }
-        if let Some(found) = lookup.take(Duration::from_secs(1)) {
-            self.state().learn(found);
+            namer.look(self);
         }
     }
 }
@@ -425,35 +547,81 @@ fn drives() -> Vec<(String, String)> {
 mod tests {
     use super::*;
     use std::{
+        fs,
         io::{Seek, Write},
+        path::Path,
+        process::Command,
+        ptr,
         sync::mpsc,
         thread,
     };
+    use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
+
+    fn replace(old: &Path, new: &Path) {
+        let [old, new] = [old, new].map(|p| wide(p.to_str().unwrap()));
+        let done = unsafe {
+            ReplaceFileW(
+                old.as_ptr(),
+                new.as_ptr(),
+                ptr::null(),
+                0,
+                ptr::null(),
+                ptr::null(),
+            )
+        };
+        assert_ne!(done, 0, "{}", std::io::Error::last_os_error());
+    }
 
     /// Needs admin rights.
     #[test]
-    fn finds_temp_file_rewrites_and_names_files_opened_earlier() {
+    fn follows_files_however_they_are_written() {
+        const TIMES: u64 = 30;
+        const CHUNK: u64 = 2_000_000;
         let dir = std::env::temp_dir().join("ww-trace-test");
+        let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        let chunk = vec![7u8; 5_000_000];
-        let mut held = fs::File::create(dir.join("held.log")).unwrap();
+        let file = |name: &str| dir.join(name);
+        let chunk = vec![7u8; CHUNK as usize];
+        let mut held = fs::File::create(file("held.db")).unwrap();
         held.write_all(&chunk).unwrap();
+        let mut log = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(file("added.log"))
+            .unwrap();
+        fs::write(file("replaced.json"), &chunk).unwrap();
         let watch = Watch::default();
         let (power, events) = mpsc::channel();
         let running = watch.clone();
         let tracer = thread::spawn(move || running.run(&events));
         thread::sleep(Duration::from_secs(3));
-        for _ in 0..30 {
-            fs::write(dir.join("index.tmp"), &chunk).unwrap();
-            fs::rename(dir.join("index.tmp"), dir.join("index.json")).unwrap();
+        for _ in 0..TIMES {
+            fs::write(file("index.tmp"), &chunk).unwrap();
+            fs::rename(file("index.tmp"), file("index.json")).unwrap();
+            fs::write(file("replaced.tmp"), &chunk).unwrap();
+            replace(&file("replaced.json"), &file("replaced.tmp"));
             held.rewind().unwrap();
             held.write_all(&chunk).unwrap();
             held.flush().unwrap();
+            log.write_all(&chunk).unwrap();
+            let mut later = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(file("reopened.log"))
+                .unwrap();
+            later.write_all(&chunk).unwrap();
             thread::sleep(Duration::from_millis(300));
         }
-        // Long enough to find the names, and then the lengths.
+        // Gone long before anyone could ask who it was.
+        let copied = Command::new("cmd")
+            .args(["/d", "/c", "copy /b replaced.json copy.json"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(copied.status.success());
         thread::sleep(LOOK_EVERY * 3);
-        let (drained, lost) = watch.drain();
+        let (drained, lost) = watch.drain(0);
+        let open = watch.state().names.len();
         // Pausing for sleep ends the trace, and waking starts another.
         power.send(Power::Suspend).unwrap();
         thread::sleep(Duration::from_secs(3));
@@ -464,29 +632,81 @@ mod tests {
         drop(power);
         tracer.join().unwrap();
         assert!(events_lost().is_none());
-        drop(held);
+        drop((held, log));
         fs::remove_dir_all(&dir).unwrap();
 
         assert!(!lost);
+        assert!(open < 5_000, "closed files are forgotten: {open}");
         let me = std::env::current_exe().unwrap().to_string_lossy().to_lowercase();
         let mine = drained
             .iter()
             .find(|d| d.program.to_lowercase() == me)
             .unwrap_or_else(|| panic!("{drained:#?}"));
-        assert!(mine.written >= 290_000_000, "{}", mine.written);
-        for file in ["index.json", "held.log"] {
-            let r = mine
+        assert!(mine.written >= CHUNK * TIMES * 5, "{}", mine.written);
+        let copy = drained
+            .iter()
+            .find(|d| d.program.to_lowercase().ends_with(r"\cmd.exe"));
+        assert!(copy.is_some_and(|d| d.written >= CHUNK), "{drained:#?}");
+        for name in ["index.json", "replaced.json", "held.db"] {
+            let found: Vec<_> = mine
                 .rewritten
                 .iter()
-                .find(|r| r.path.ends_with(file))
-                .unwrap_or_else(|| panic!("{file}: {:#?}", mine.rewritten));
-            assert!(
-                (135_000_000..=155_000_000).contains(&r.bytes),
-                "{file}: {}",
-                r.bytes
-            );
-            assert_eq!(r.size, 5_000_000);
-            assert!(r.path.starts_with("C:\\"), "{}", r.path);
+                .filter(|r| r.path.to_lowercase().starts_with("c:\\") && r.path.ends_with(name))
+                .collect();
+            let bytes: u64 = found.iter().map(|r| r.bytes).sum();
+            assert_eq!(bytes, CHUNK * TIMES, "{name}: {:#?}", mine.rewritten);
+            assert!(found.iter().all(|r| r.size == CHUNK));
         }
+        assert!(
+            !mine.rewritten.iter().any(|r| r.path.ends_with(".log")),
+            "adding to a file is not rewriting: {:#?}",
+            mine.rewritten
+        );
+    }
+
+    #[test]
+    fn only_files_on_drives_with_letters_are_followed() {
+        let s = State {
+            drives: vec![(r"\Device\HarddiskVolume3".into(), "C:".into())],
+            ..State::default()
+        };
+        let long = format!(r"\Device\HarddiskVolume3\{}", "x".repeat(LONGEST_PATH));
+        assert!(matches!(s.place(r"\Device\HarddiskVolume3\x"), Some(Place::File(p)) if p == r"C:\x"));
+        assert!(matches!(s.place(&long), Some(Place::Nameless)));
+        assert!(matches!(s.place(r"\Device\Mup\server\x"), Some(Place::Elsewhere)));
+        assert!(s.place("part.txt").is_none());
+    }
+    #[test]
+    fn a_name_that_cannot_be_found_is_given_up_and_its_bytes_kept() {
+        let mut s = State::default();
+        let unnamed = |bytes| Unnamed {
+            program: "a".into(),
+            bytes,
+            end: 0,
+            tries: 0,
+            wait: 0,
+        };
+        s.unnamed.insert(1, unnamed(3_000_000));
+        s.unnamed.insert(2, unnamed(2_000_000));
+        s.closed(2);
+        let mut asked = 0;
+        for _ in 0..100 {
+            let due = s.nameless();
+            if !due.is_empty() {
+                asked += 1;
+                // No list at all says nothing about the file.
+                s.learn(Found {
+                    asked: due.clone(),
+                    names: None,
+                });
+                s.learn(Found {
+                    asked: due,
+                    names: Some(HashMap::new()),
+                });
+            }
+        }
+        assert_eq!(asked, TRIES);
+        assert!(s.unnamed.is_empty() && matches!(s.names[&1], Place::Nameless));
+        assert_eq!(s.meter.drain(0)[0].written, 5_000_000);
     }
 }

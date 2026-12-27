@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 const GB: u64 = 1_000_000_000;
 const HISTORY_DAYS: usize = 7;
 const DAILY_CAP: u64 = 50 * GB;
@@ -60,14 +62,19 @@ pub fn judge(
     above_others.then_some(Reason::AboveCommunity)
 }
 
-/// Whether rewriting is steady enough to matter. `hours` holds the bytes rewritten in each of the
-/// last 24 hours the PC was awake. There is no "normal" here: long-lasting waste is still waste.
-/// The limits come from the logs in the design; tune them with `examples/replay.rs`.
-pub fn is_rewriting(hours: &[u64]) -> bool {
+/// The least rewritten in an hour that counts as rewriting going on.
+pub const IN_AN_HOUR: u64 = GB / 20;
+
+/// Whether rewriting is steady enough to matter, and still going on in the hour `now`. `hours` holds
+/// the bytes rewritten in the last 24 hours the PC was awake, by hour. There is no "normal" here:
+/// long-lasting waste is still waste. The limits come from the logs in the design; tune them with
+/// `examples/replay.rs`.
+pub fn is_rewriting(hours: &BTreeMap<u32, u64>, now: u32) -> bool {
     const TOTAL: u64 = 2 * GB;
-    const IN_AN_HOUR: u64 = GB / 20;
     const HOURS: usize = 6;
-    hours.iter().sum::<u64>() >= TOTAL && hours.iter().filter(|h| **h >= IN_AN_HOUR).count() >= HOURS
+    hours.values().sum::<u64>() >= TOTAL
+        && hours.values().filter(|h| **h >= IN_AN_HOUR).count() >= HOURS
+        && hours.get(&now).is_some_and(|h| *h >= IN_AN_HOUR)
 }
 
 fn median(days: &[u64]) -> u64 {
@@ -144,13 +151,23 @@ mod tests {
         );
     }
     #[test]
-    fn rewriting_must_be_both_large_and_steady() {
+    fn rewriting_must_be_large_steady_and_going_on() {
         const MB: u64 = 1_000_000;
-        assert!(is_rewriting(&[400 * MB; 6]));
-        assert!(!is_rewriting(&[400 * MB; 5]), "too few hours");
-        assert!(!is_rewriting(&[50 * MB; 24]), "too little");
+        let judge = |hours: &[u64]| {
+            let hours: BTreeMap<u32, u64> = (0..).zip(hours.iter().copied()).collect();
+            let now = hours.len() as u32 - 1;
+            (is_rewriting(&hours, now), is_rewriting(&hours, now + 1))
+        };
+        assert_eq!(judge(&[400 * MB; 6]), (true, false), "not once it stopped");
+        assert!(!judge(&[400 * MB; 5]).0, "too few hours");
+        assert!(judge(&[1750 * MB, 50 * MB, 50 * MB, 50 * MB, 50 * MB, 50 * MB]).0);
+        assert!(
+            !judge(&[1749 * MB, 50 * MB, 50 * MB, 50 * MB, 50 * MB, 50 * MB]).0,
+            "too little"
+        );
+        assert!(!judge(&[1750 * MB, 49 * MB, 50 * MB, 50 * MB, 50 * MB, 60 * MB]).0);
         let mut burst = [49 * MB; 24];
         burst[0] = 30 * GB;
-        assert!(!is_rewriting(&burst), "one burst, such as an update");
+        assert!(!judge(&burst).0, "one burst, such as an update");
     }
 }

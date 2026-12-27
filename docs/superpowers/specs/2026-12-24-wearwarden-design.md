@@ -1,6 +1,6 @@
 # WearWarden: design
 
-Status: APPROVED (2026-12-25)
+Status: APPROVED (2026-12-25). Its 10-minute trace was replaced by `2026-12-27-watch-every-write-design.md`.
 
 ## Why
 Apps can waste SSD life and CPU silently, e.g. reports of the NVIDIA App overlay repeatedly

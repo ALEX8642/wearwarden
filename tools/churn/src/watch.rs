@@ -198,7 +198,7 @@ fn name_open_files(state: &Mutex<State>, asked: &mut HashSet<usize>) {
     if objects.is_empty() {
         return;
     }
-    let found = handles::names(&objects);
+    let found = handles::names(&objects).unwrap_or_default();
     let mut s = state.lock().unwrap();
     for object in objects {
         asked.insert(object);

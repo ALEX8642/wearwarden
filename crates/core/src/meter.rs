@@ -1,52 +1,75 @@
 //! Adds up what programs write to files, and how much of it only replaced what was there.
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use std::{collections::HashMap, mem, sync::Arc};
 
-/// How many times its own size a file is written before it counts as rewritten.
+/// A file counts as rewritten once this many times its size was written to it.
 const RATIO: u64 = 20;
-/// Smaller amounts are not worth looking up the file's length for.
+/// Programs and files below this are not worth reporting.
 const WORTH_A_LOOK: u64 = 1_000_000;
-/// Bounds memory when a program writes a vast number of files.
+// These bound memory whatever programs do.
 const MOST_FILES: usize = 20_000;
-/// Hours without a write before a file is forgotten.
-const FORGET_AFTER: u32 = 24;
+const MOST_PROGRAMS: usize = 2_000;
+const MOST_PARTS: usize = 100;
+const MOST_RENAMES: usize = 1_000;
 
 /// The path of a program's own file.
 pub type Program = Arc<str>;
 
+/// What one program wrote to a file in one hour.
+#[derive(Debug)]
+struct Part {
+    hour: u32,
+    program: Program,
+    bytes: u64,
+    /// The furthest into the file it wrote.
+    end: u64,
+    /// Bytes already handed out as rewritten.
+    counted: u64,
+}
+
 #[derive(Debug)]
 struct File {
     path: String,
-    /// Who wrote it last.
-    by: Program,
-    written: u64,
-    /// The largest the file is known to have been.
-    size: u64,
-    /// The file's length was looked up: a write near the start of a large file says little.
-    sized: bool,
-    /// Rewritten bytes already handed out.
-    counted: u64,
-    last: u32,
+    parts: Vec<Part>,
 }
 
 impl File {
-    fn excess(&self) -> u64 {
-        self.written.saturating_sub(self.size)
+    fn written(&self) -> u64 {
+        self.parts.iter().fold(0, |sum, p| sum.saturating_add(p.bytes))
+    }
+
+    /// How much of the file was written at all. More bytes than this must have gone over old ones,
+    /// however long the file itself is.
+    fn size(&self) -> u64 {
+        self.parts.iter().map(|p| p.end).max().unwrap_or(0)
     }
 
     fn is_rewritten(&self) -> bool {
-        self.excess() >= WORTH_A_LOOK && self.written > self.size.saturating_mul(RATIO)
+        let written = self.written();
+        written >= WORTH_A_LOOK && written > self.size().saturating_mul(RATIO)
+    }
+
+    fn add(&mut self, part: Part) {
+        let same = |p: &&mut Part| p.hour == part.hour && p.program == part.program;
+        if let Some(p) = self.parts.iter_mut().rev().find(same) {
+            p.bytes = p.bytes.saturating_add(part.bytes);
+            p.end = p.end.max(part.end);
+            p.counted = p.counted.saturating_add(part.counted);
+            return;
+        }
+        if self.parts.len() >= MOST_PARTS {
+            self.parts.remove(0);
+        }
+        self.parts.push(part);
     }
 }
 
-/// Bytes a program wrote to a file beyond the file's size.
+/// Bytes a program wrote in one hour to a file that was written many times over.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rewritten {
     pub path: String,
     pub size: u64,
     pub bytes: u64,
+    pub hour: u32,
 }
 
 /// One program since the last time this was asked.
@@ -58,17 +81,12 @@ pub struct Drained {
 }
 
 #[derive(Debug, Default)]
-struct New {
-    written: u64,
-    /// By key of the file.
-    rewritten: HashMap<String, u64>,
-}
-
-#[derive(Debug, Default)]
 pub struct Meter {
     files: HashMap<String, File>,
-    new: HashMap<Program, New>,
-    unsized_files: HashSet<String>,
+    /// Bytes per program not handed out yet.
+    written: HashMap<Program, u64>,
+    /// Where files went that were renamed since the last drain.
+    renamed: HashMap<String, String>,
 }
 
 /// Windows file names differ only in more than case.
@@ -77,50 +95,37 @@ fn key(path: &str) -> String {
 }
 
 impl Meter {
-    /// `end` is where in the file the write ended. `hour` only has to grow.
-    pub fn write(&mut self, program: &Program, path: &str, bytes: u64, end: u64, hour: u32) {
+    /// Count bytes for a program only, when the file is not known.
+    pub fn wrote(&mut self, program: &Program, bytes: u64) {
+        if let Some(sum) = self.written.get_mut(program) {
+            *sum = sum.saturating_add(bytes);
+            return;
+        }
+        if self.written.len() >= MOST_PROGRAMS {
+            self.written.retain(|_, bytes| *bytes >= WORTH_A_LOOK);
+        }
+        self.written.insert(program.clone(), bytes);
+    }
+
+    /// `end` is where in the file the write ended, or `None` if it was added to the end.
+    pub fn write(&mut self, program: &Program, path: &str, bytes: u64, end: Option<u64>, hour: u32) {
+        self.wrote(program, bytes);
         let key = key(path);
         if self.files.len() >= MOST_FILES && !self.files.contains_key(&key) {
             self.make_room();
         }
-        let file = self.files.entry(key.clone()).or_insert_with(|| File {
+        let file = self.files.entry(key).or_insert_with(|| File {
             path: path.to_string(),
-            by: program.clone(),
-            written: 0,
-            size: 0,
-            sized: false,
-            counted: 0,
-            last: hour,
+            parts: Vec::new(),
         });
-        file.written = file.written.saturating_add(bytes);
-        file.size = file.size.max(end);
-        file.last = hour;
-        if file.by != *program {
-            file.by = program.clone();
-        }
-        let new = match self.new.get_mut(program) {
-            Some(new) => new,
-            None => self.new.entry(program.clone()).or_default(),
-        };
-        new.written = new.written.saturating_add(bytes);
-        self.count(key);
-    }
-
-    /// Hand out what the file's last writer rewrote, if that is certain.
-    fn count(&mut self, key: String) {
-        let Some(file) = self.files.get_mut(&key).filter(|f| f.is_rewritten()) else {
-            return;
-        };
-        if !file.sized {
-            self.unsized_files.insert(key);
-            return;
-        }
-        let more = file.excess().saturating_sub(file.counted);
-        if more > 0 {
-            file.counted += more;
-            let new = self.new.entry(file.by.clone()).or_default();
-            *new.rewritten.entry(key).or_default() += more;
-        }
+        let end = end.unwrap_or_else(|| file.size().saturating_add(bytes));
+        file.add(Part {
+            hour,
+            program: program.clone(),
+            bytes,
+            end,
+            counted: 0,
+        });
     }
 
     /// What was written under the old name counts for the new one: programs often write a temporary
@@ -133,90 +138,74 @@ impl Meter {
         let Some(mut moved) = self.files.remove(&from) else {
             return;
         };
-        self.unsized_files.remove(&from);
-        if let Some(old) = self.files.remove(&to_key) {
-            moved.written = moved.written.saturating_add(old.written);
-            moved.size = moved.size.max(old.size);
-            moved.counted = moved.counted.saturating_add(old.counted);
-            moved.sized = old.sized;
+        // Windows' ReplaceFile first moves the old file out of the way, under a name of its own.
+        let away = self.renamed.remove(&to_key);
+        let replaced = self.files.remove(&to_key).or_else(|| self.files.remove(&away?));
+        for part in replaced.into_iter().flat_map(|f| f.parts) {
+            moved.add(part);
         }
         moved.path = to.to_string();
-        // Rewritten bytes not handed out yet move too, or they would have no file.
-        for new in self.new.values_mut() {
-            if let Some(bytes) = new.rewritten.remove(&from) {
-                *new.rewritten.entry(to_key.clone()).or_default() += bytes;
-            }
-        }
         self.files.insert(to_key.clone(), moved);
-        self.count(to_key);
-    }
-
-    /// Files that look rewritten but whose real length is needed to be sure.
-    pub fn unsized_files(&self) -> Vec<String> {
-        self.unsized_files
-            .iter()
-            .filter_map(|key| self.files.get(key))
-            .map(|f| f.path.clone())
-            .collect()
-    }
-
-    /// The length of a file from `unsized_files`, or 0 if it is gone.
-    pub fn sized(&mut self, path: &str, length: u64) {
-        let key = key(path);
-        self.unsized_files.remove(&key);
-        if let Some(file) = self.files.get_mut(&key) {
-            file.size = file.size.max(length);
-            file.sized = true;
-            self.count(key);
+        if self.renamed.len() < MOST_RENAMES {
+            self.renamed.insert(from, to_key);
         }
     }
 
-    /// Everything since the last call, and forget files no longer written.
-    pub fn drain(&mut self, hour: u32) -> Vec<Drained> {
-        let new = std::mem::take(&mut self.new);
-        let drained = new
-            .into_iter()
-            .map(|(program, new)| Drained {
+    /// Everything since the last call. What was written before the hour `since` is forgotten.
+    pub fn drain(&mut self, since: u32) -> Vec<Drained> {
+        self.renamed.clear();
+        let mut rewritten: HashMap<Program, Vec<Rewritten>> = HashMap::new();
+        self.files.retain(|_, file| {
+            file.parts.retain(|p| p.hour >= since);
+            if file.is_rewritten() {
+                let size = file.size().max(1);
+                for p in file.parts.iter_mut().filter(|p| p.bytes > p.counted) {
+                    rewritten.entry(p.program.clone()).or_default().push(Rewritten {
+                        path: file.path.clone(),
+                        size,
+                        bytes: p.bytes - p.counted,
+                        hour: p.hour,
+                    });
+                    p.counted = p.bytes;
+                }
+            }
+            !file.parts.is_empty()
+        });
+        let mut drained = Vec::new();
+        for (program, written) in mem::take(&mut self.written) {
+            let rewritten = rewritten.remove(&program).unwrap_or_default();
+            if written < WORTH_A_LOOK && rewritten.is_empty() {
+                // Most programs write next to nothing: wait until it adds up.
+                self.written.insert(program, written);
+                continue;
+            }
+            drained.push(Drained {
                 program,
-                written: new.written,
-                rewritten: new
-                    .rewritten
-                    .into_iter()
-                    .filter_map(|(key, bytes)| {
-                        let file = self.files.get(&key)?;
-                        Some(Rewritten {
-                            path: file.path.clone(),
-                            size: file.size.max(1),
-                            bytes,
-                        })
-                    })
-                    .collect(),
-            })
-            .collect();
-        self.files
-            .retain(|_, f| hour.saturating_sub(f.last) < FORGET_AFTER);
-        let files = &self.files;
-        self.unsized_files.retain(|key| files.contains_key(key));
+                written,
+                rewritten,
+            });
+        }
+        drained.extend(rewritten.into_iter().map(|(program, rewritten)| Drained {
+            program,
+            written: 0,
+            rewritten,
+        }));
         drained
     }
 
     /// Forget at least half the files, those least rewritten first, so this runs rarely.
     fn make_room(&mut self) {
-        let waiting: HashSet<String> = self
-            .new
-            .values()
-            .flat_map(|n| n.rewritten.keys().cloned())
-            .collect();
-        let mut all: Vec<u64> = self.files.values().map(File::excess).collect();
+        let excess = |f: &File| f.written().saturating_sub(f.size());
+        let mut all: Vec<u64> = self.files.values().map(excess).collect();
         let middle = all.len() / 2;
         let least = *all.select_nth_unstable(middle).1;
-        let more = self.files.values().filter(|f| f.excess() > least).count();
+        let more = self.files.values().filter(|f| excess(f) > least).count();
         // Of those that tie, some stay.
         let mut ties = if least > 0 { middle.saturating_sub(more) } else { 0 };
-        self.files.retain(|key, f| {
-            let tie = f.excess() == least && ties > 0;
+        self.files.retain(|_, f| {
+            let tie = excess(f) == least && ties > 0;
             ties -= usize::from(tie);
-            tie || f.excess() > least || waiting.contains(key)
+            tie || excess(f) > least
         });
     }
 }
@@ -226,10 +215,12 @@ mod tests {
     use super::*;
 
     const MB: u64 = 1_000_000;
+    const X: &str = r"C:\x.db";
 
     fn program(name: &str) -> Program {
         name.into()
     }
+    /// Bytes written and rewritten.
     fn total(drained: &[Drained], name: &str) -> (u64, u64) {
         drained
             .iter()
@@ -239,133 +230,178 @@ mod tests {
                 (sum.0 + d.written, sum.1 + rewritten)
             })
     }
-    /// Look up lengths as the service does, all the same.
-    fn size_all(m: &mut Meter, length: u64) {
-        for path in m.unsized_files() {
-            m.sized(&path, length);
+    /// Write the first MB of the file this many times.
+    fn again(m: &mut Meter, a: &Program, path: &str, times: u32, hour: u32) {
+        for _ in 0..times {
+            m.write(a, path, MB, Some(MB), hour);
         }
     }
 
     #[test]
-    fn rewriting_counts_from_the_first_byte_once_it_is_certain() {
+    fn a_file_counts_once_written_over_twenty_times_and_then_from_the_first_byte() {
         let (mut m, a) = (Meter::default(), program("a"));
-        for _ in 0..50 {
-            m.write(&a, r"C:\x.db", MB, MB, 1);
-        }
-        assert_eq!(
-            total(&m.drain(1), "a"),
-            (50 * MB, 0),
-            "its length is not known yet"
-        );
-        size_all(&mut m, MB);
-        let drained = m.drain(1);
-        assert_eq!(total(&drained, "a"), (0, 49 * MB));
-        assert_eq!(drained[0].rewritten[0].size, MB);
-        m.write(&a, r"C:\x.db", MB, MB, 2);
-        assert_eq!(total(&m.drain(2), "a"), (MB, MB));
-        assert!(m.drain(2).is_empty());
+        again(&mut m, &a, X, 20, 1);
+        assert_eq!(total(&m.drain(0), "a"), (20 * MB, 0));
+        again(&mut m, &a, X, 1, 2);
+        let drained = m.drain(0);
+        assert_eq!(total(&drained, "a"), (MB, 21 * MB));
+        let hours: Vec<_> = drained[0]
+            .rewritten
+            .iter()
+            .map(|r| (r.hour, r.bytes, r.size))
+            .collect();
+        assert_eq!(hours, [(1, 20 * MB, MB), (2, MB, MB)], "each hour has its own");
+        again(&mut m, &a, X, 2, 2);
+        assert_eq!(total(&m.drain(0), "a"), (2 * MB, 2 * MB));
+        assert!(m.drain(0).is_empty());
     }
     #[test]
-    fn writing_the_start_of_a_large_file_is_not_rewriting_it() {
+    fn small_amounts_are_not_rewriting() {
         let (mut m, a) = (Meter::default(), program("a"));
-        for _ in 0..3 {
-            for _ in 0..100 {
-                m.write(&a, r"C:\big.db", MB, MB, 1);
-            }
-            size_all(&mut m, 900 * MB);
+        for _ in 0..999 {
+            m.write(&a, X, 1_000, Some(1_000), 1);
         }
-        assert_eq!(total(&m.drain(1), "a"), (300 * MB, 0));
+        assert!(m.drain(0).is_empty(), "nor is the program worth a look yet");
+        m.write(&a, X, 1_000, Some(1_000), 1);
+        assert_eq!(total(&m.drain(0), "a"), (MB, MB));
     }
     #[test]
-    fn a_download_is_not_rewriting() {
+    fn a_download_or_random_writes_in_a_large_file_are_not_rewriting() {
         let (mut m, a) = (Meter::default(), program("a"));
         for n in 1..=1000 {
-            m.write(&a, r"C:\game.pak", 10 * MB, n * 10 * MB, 1);
+            m.write(&a, r"C:\game.pak", 10 * MB, Some(n * 10 * MB), 1);
+            m.write(&a, r"C:\big.db", MB, Some((n * 7919 % 900) * MB), 1);
         }
-        assert!(m.unsized_files().is_empty());
-        assert_eq!(total(&m.drain(1), "a"), (10_000 * MB, 0));
+        assert_eq!(total(&m.drain(0), "a"), (11_000 * MB, 0));
+    }
+    #[test]
+    fn adding_to_the_end_is_not_rewriting() {
+        let (mut m, a) = (Meter::default(), program("a"));
+        for hour in 0..100 {
+            for _ in 0..100 {
+                m.write(&a, r"C:\a.log", MB, None, hour);
+            }
+            assert_eq!(total(&m.drain(hour.saturating_sub(23)), "a"), (100 * MB, 0));
+        }
+    }
+    #[test]
+    fn only_the_last_day_of_use_counts() {
+        // 7 times its size a day is not much, however long the PC stays on.
+        let (mut m, a) = (Meter::default(), program("a"));
+        for hour in 0..200u32 {
+            m.write(&a, X, 60 * MB, Some(200 * MB), hour);
+            let drained = m.drain(hour.saturating_sub(23));
+            assert_eq!(total(&drained, "a"), (60 * MB, 0), "{hour}");
+        }
+        assert_eq!(m.files[&key(X)].parts.len(), 24);
+    }
+    #[test]
+    fn a_file_that_was_once_long_is_judged_by_what_is_written_now() {
+        let (mut m, a) = (Meter::default(), program("a"));
+        m.write(&a, r"C:\x.db-wal", 1000 * MB, Some(1000 * MB), 0);
+        again(&mut m, &a, r"C:\x.db-wal", 400, 1);
+        assert_eq!(total(&m.drain(0), "a").1, 0);
+        assert_eq!(total(&m.drain(1), "a").1, 400 * MB);
     }
     #[test]
     fn a_temporary_file_with_a_new_name_each_time_counts_for_the_file_it_replaces() {
         let (mut m, a) = (Meter::default(), program("a"));
         for n in 0..60 {
             let temp = format!(r"C:\{n}.tmp");
-            m.write(&a, &temp, MB, MB, 1);
+            again(&mut m, &a, &temp, 1, 1);
             m.rename(&temp, r"C:\a.json");
-            size_all(&mut m, MB);
         }
-        let drained = m.drain(1);
-        assert_eq!(total(&drained, "a"), (60 * MB, 59 * MB));
+        let drained = m.drain(0);
+        assert_eq!(total(&drained, "a"), (60 * MB, 60 * MB));
         assert_eq!(drained[0].rewritten[0].path, r"C:\a.json");
+        assert_eq!(m.files.len(), 1);
+    }
+    #[test]
+    fn a_file_moved_out_of_the_way_first_keeps_its_count() {
+        let (mut m, a) = (Meter::default(), program("a"));
+        for n in 0..60 {
+            again(&mut m, &a, r"C:\new.tmp", 1, 1);
+            m.rename(r"C:\a.json", &format!(r"C:\a.json~RF{n}.TMP"));
+            m.rename(r"C:\new.tmp", r"C:\a.json");
+        }
+        let drained = m.drain(0);
+        assert_eq!(total(&drained, "a"), (60 * MB, 60 * MB));
+        assert_eq!(drained[0].rewritten[0].path, r"C:\a.json");
+    }
+    #[test]
+    fn a_rename_brings_along_the_size_of_both() {
+        let (mut m, a) = (Meter::default(), program("a"));
+        m.write(&a, r"C:\long", 100 * MB, Some(100 * MB), 1);
+        again(&mut m, &a, r"C:\short", 30, 1);
+        m.rename(r"C:\short", r"C:\long");
+        assert_eq!(total(&m.drain(0), "a"), (130 * MB, 0));
     }
     #[test]
     fn the_case_of_a_path_does_not_matter() {
         let (mut m, a) = (Meter::default(), program("a"));
-        for n in 0..30 {
-            let path = if n % 2 == 0 {
-                r"C:\System32\x"
-            } else {
-                r"C:\system32\X"
-            };
-            m.write(&a, path, MB, MB, 1);
-        }
-        assert_eq!(m.unsized_files(), [r"C:\System32\x"]);
+        again(&mut m, &a, r"C:\System32\x", 15, 1);
+        again(&mut m, &a, r"C:\system32\X", 15, 1);
         m.rename(r"C:\System32\x", r"C:\system32\X");
-        assert_eq!(m.unsized_files().len(), 1, "a change of case is not another file");
+        assert_eq!(total(&m.drain(0), "a").1, 30 * MB);
     }
     #[test]
     fn each_program_answers_for_its_own_writes() {
         let (mut m, a, b) = (Meter::default(), program("a"), program("b"));
-        for _ in 0..30 {
-            m.write(&a, r"C:\x", MB, MB, 1);
-        }
-        size_all(&mut m, MB);
-        for _ in 0..5 {
-            m.write(&b, r"C:\x", MB, MB, 1);
-        }
-        let drained = m.drain(1);
-        assert_eq!(total(&drained, "a"), (30 * MB, 29 * MB));
+        again(&mut m, &a, X, 30, 1);
+        again(&mut m, &b, X, 5, 1);
+        let drained = m.drain(0);
+        assert_eq!(total(&drained, "a"), (30 * MB, 30 * MB));
         assert_eq!(total(&drained, "b"), (5 * MB, 5 * MB));
     }
     #[test]
-    fn files_not_written_for_a_day_are_forgotten() {
+    fn files_no_longer_written_are_forgotten() {
         let (mut m, a) = (Meter::default(), program("a"));
-        for _ in 0..30 {
-            m.write(&a, r"C:\x", MB, MB, 1);
-        }
-        m.drain(24);
-        assert_eq!((m.files.len(), m.unsized_files().len()), (1, 1));
-        m.drain(25);
-        assert_eq!((m.files.len(), m.unsized_files().len()), (0, 0));
-    }
-    #[test]
-    fn an_hour_that_goes_backwards_forgets_nothing() {
-        let (mut m, a) = (Meter::default(), program("a"));
-        m.write(&a, r"C:\x", MB, MB, 100);
+        again(&mut m, &a, X, 1, 5);
         m.drain(5);
         assert_eq!(m.files.len(), 1);
+        m.drain(6);
+        assert_eq!(m.files.len(), 0);
+    }
+    #[test]
+    fn little_by_little_a_program_becomes_worth_a_look() {
+        let (mut m, a) = (Meter::default(), program("a"));
+        for _ in 0..9 {
+            m.wrote(&a, MB / 10);
+            assert!(m.drain(0).is_empty());
+        }
+        m.wrote(&a, MB / 10);
+        assert_eq!(total(&m.drain(0), "a"), (MB, 0));
     }
     #[test]
     fn countless_files_do_not_fill_memory_or_hide_the_worst() {
         let (mut m, a) = (Meter::default(), program("a"));
         for n in 0..200_000u64 {
-            m.write(&a, &format!(r"C:\once-{n}"), 10, 10, 1);
-            m.write(&a, &format!(r"C:\twice-{}", n / 3), 10, 10, 1);
+            m.write(&a, &format!(r"C:\once-{n}"), 10, Some(10), 1);
+            m.write(&a, &format!(r"C:\twice-{}", n / 3), 10, Some(10), 1);
             if n % 1000 == 0 {
-                m.write(&a, r"C:\worst", MB, 10, 1);
-                size_all(&mut m, 0);
+                m.write(&a, r"C:\worst", MB, Some(10), 1);
             }
             assert!(m.files.len() <= MOST_FILES);
         }
-        let (_, rewritten) = total(&m.drain(1), "a");
-        assert_eq!(rewritten, 200 * MB - 10);
+        assert_eq!(total(&m.drain(0), "a").1, 200 * MB);
     }
     #[test]
     fn equally_rewritten_files_are_not_all_forgotten() {
         let (mut m, a) = (Meter::default(), program("a"));
         for n in 0..=MOST_FILES {
-            m.write(&a, &format!("C:\\same-{n}"), 100 * MB, 10, 1);
+            m.write(&a, &format!("C:\\same-{n}"), 100 * MB, Some(10), 1);
         }
         assert!((MOST_FILES / 4..=MOST_FILES / 2 + 1).contains(&m.files.len()));
+    }
+    #[test]
+    fn countless_programs_do_not_fill_memory_or_hide_the_worst() {
+        let (mut m, a) = (Meter::default(), program("a"));
+        m.wrote(&a, 5 * MB);
+        for n in 0..10_000 {
+            m.write(&program(&format!("p{n}")), X, 10, Some(10), 1);
+            assert!(m.written.len() <= MOST_PROGRAMS);
+        }
+        assert_eq!(m.files[&key(X)].parts.len(), MOST_PARTS);
+        assert_eq!(total(&m.drain(0), "a"), (5 * MB, 0));
     }
 }

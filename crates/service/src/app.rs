@@ -147,6 +147,8 @@ fn today() -> u32 {
 
 /// Installers and updates run from a new path each time.
 const MOST_PROGRAMS: usize = 2_000;
+/// Checking a signature reads the whole file, while everything else waits.
+const LARGEST_PROGRAM: u64 = 500_000_000;
 
 /// Signature checks are slow, so each file is checked once until it changes.
 #[derive(Default)]
@@ -157,9 +159,16 @@ impl Publishers {
         if self.0.len() >= MOST_PROGRAMS {
             self.0.clear();
         }
-        let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        // Never reach out to a network share, or whatever else a path can lead to.
+        if !path.to_str().is_some_and(is_local_file_path) {
+            return None;
+        }
+        let file = std::fs::metadata(path).ok()?;
+        if file.len() > LARGEST_PROGRAM {
+            return None;
+        }
         self.0
-            .entry((path.to_path_buf(), modified))
+            .entry((path.to_path_buf(), file.modified().ok()))
             .or_insert_with(|| signer::publisher(path))
             .clone()
     }
@@ -185,6 +194,25 @@ fn activity(drained: Vec<Drained>, publishers: &mut Publishers) -> (Vec<Activity
         })
         .collect();
     (activity, paths)
+}
+
+/// Take what was written since the last time to the engine.
+fn tick(watch: &Watch, engine: &mut Engine, publishers: &mut Publishers) {
+    let (drained, lost) = watch.drain(engine.since());
+    recorder::debug("programs that wrote", drained.len() as u64);
+    let hour = trace::hour();
+    if lost {
+        engine.lost_events(hour);
+    }
+    let (activity, paths) = activity(drained, publishers);
+    let raised = engine.tick(today(), hour, activity, &mut |app| Facts {
+        version: paths.get(app).and_then(|path| signer::version(path)),
+        drive_total: drive_win::system_drive_written(),
+    });
+    if raised > 0 {
+        println!("{raised} new alerts");
+        recorder::debug("alerts raised", raised as u64);
+    }
 }
 
 fn engine_loop(
@@ -256,23 +284,7 @@ fn engine_loop(
     let mut publishers = Publishers::default();
     for message in rx {
         match message {
-            Message::Tick => {
-                let (drained, lost) = watch.drain();
-                recorder::debug("programs that wrote", drained.len() as u64);
-                let hour = trace::hour();
-                if lost {
-                    engine.lost_events(hour);
-                }
-                let (activity, paths) = activity(drained, &mut publishers);
-                let raised = engine.tick(today(), hour, activity, &mut |app| Facts {
-                    version: paths.get(app).and_then(|path| signer::version(path)),
-                    drive_total: drive_win::system_drive_written(),
-                });
-                if raised > 0 {
-                    println!("{raised} new alerts");
-                    recorder::debug("alerts raised", raised as u64);
-                }
-            }
+            Message::Tick => tick(&watch, &mut engine, &mut publishers),
             Message::Request(Request::GetStatus, reply) => {
                 let _ = reply.send(Response::Status(Status {
                     version: env!("CARGO_PKG_VERSION").into(),
@@ -317,6 +329,7 @@ fn engine_loop(
                 let _ = reply.send(engine.handle(request, today()));
             }
             Message::Save => {
+                tick(&watch, &mut engine, &mut publishers);
                 engine.save();
             }
             Message::Stop => break,
@@ -326,6 +339,7 @@ fn engine_loop(
         }
         recorder::flush_due();
     }
+    tick(&watch, &mut engine, &mut publishers);
     engine.save();
     // Do not leave the trace's session behind.
     trace::stop_stale();

@@ -31,6 +31,9 @@ const SENSITIVITY: &str = "sensitivity";
 const EXCLUSIONS: &str = "exclusions";
 const REWRITING: &str = "rewriting";
 const EXPECTED_FILES: &str = "expected_files";
+const RAISED: &str = "raised";
+/// Hours before a program that goes on rewriting is reported again: about daily, not at midnight.
+const REWRITING_AGAIN_AFTER: u32 = 20;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Alert {
@@ -73,11 +76,23 @@ pub struct Facts {
     pub drive_total: Option<u64>,
 }
 
-/// What a program was already reported for today.
-#[derive(Debug, Clone, Copy, Default)]
+/// When a program was last reported, so that a restart does not repeat it.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 struct Raised {
-    volume: bool,
-    rewriting: bool,
+    /// The day, or 0.
+    volume: u32,
+    /// The hour, or 0.
+    rewriting: u32,
+}
+
+impl Raised {
+    fn rewriting_lately(self, hour: u32) -> bool {
+        // An hour still to come means the clock was wrong before.
+        self.rewriting != 0
+            && hour
+                .checked_sub(self.rewriting)
+                .is_some_and(|ago| ago < REWRITING_AGAIN_AFTER)
+    }
 }
 
 pub struct Engine {
@@ -139,6 +154,8 @@ impl Engine {
         }
         self.window
             .set_expected(self.kept(EXPECTED_FILES).unwrap_or_default());
+        let raised: Vec<(AppKey, Raised)> = self.kept(RAISED).unwrap_or_default();
+        self.raised = raised.into_iter().collect();
     }
 
     fn kept<T: serde::de::DeserializeOwned>(&self, name: &str) -> Option<T> {
@@ -176,8 +193,12 @@ impl Engine {
 
     /// Some writes were not seen just now.
     pub fn lost_events(&mut self, hour: u32) {
-        self.window.awake(hour);
         self.window.lost(hour);
+    }
+
+    /// The first hour whose writes still matter.
+    pub fn since(&self) -> u32 {
+        self.window.since()
     }
 
     /// Call about once a minute with what was written since. `hour` counts hours since 1970.
@@ -198,35 +219,38 @@ impl Engine {
                 }
             }
             self.day = day;
-            self.raised.clear();
-            // Those already waiting for an answer need not be raised again after a restart.
-            for a in self.alerts.iter().filter(|a| a.day == day) {
-                let raised = self.raised.entry(a.app.clone()).or_default();
-                raised.volume |= a.reason.is_some();
-                raised.rewriting |= a.rewriting;
-            }
+            self.raised
+                .retain(|_, r| r.volume == day || r.rewriting_lately(hour));
         }
         self.window.awake(hour);
         let mut active: Vec<AppKey> = Vec::new();
         for a in activity {
             *self.unsaved.entry(a.app.clone()).or_default() += a.written;
             for file in &a.rewritten {
-                self.window.add(&a.app, hour, file);
+                self.window.add(&a.app, file);
             }
             active.push(a.app);
         }
         active.sort_by(|a, b| (&a.program, &a.publisher).cmp(&(&b.program, &b.publisher)));
         active.dedup();
-        active.iter().filter(|app| self.consider(app, facts)).count()
+        active
+            .iter()
+            .filter(|app| self.consider(app, hour, facts))
+            .count()
     }
 
-    /// Raise an alert if this program deserves one that it has not had today.
-    fn consider(&mut self, app: &AppKey, facts: &mut dyn FnMut(&AppKey) -> Facts) -> bool {
+    /// Raise an alert if this program deserves one that it has not had lately.
+    fn consider(&mut self, app: &AppKey, hour: u32, facts: &mut dyn FnMut(&AppKey) -> Facts) -> bool {
         let day = self.day;
         let raised = self.raised.get(app).copied().unwrap_or_default();
         let hours = self.window.rewritten(app);
-        let rewriting = is_rewriting(&hours);
-        let mut reason = self.reason(app, day);
+        let mut rewrites = self.window.files(app);
+        // Right after a restart the files are not known yet, and an alert has to name them.
+        let rewriting = is_rewriting(&hours, hour) && !raised.rewriting_lately(hour) && !rewrites.is_empty();
+        let mut reason = None;
+        if raised.volume != day {
+            reason = self.reason(app, day);
+        }
         if reason.is_none() && !rewriting {
             return false;
         }
@@ -241,49 +265,73 @@ impl Engine {
             return false;
         };
         reason = reason.filter(|_| !expected);
-        let news = (reason.is_some() && !raised.volume) || (rewriting && !raised.rewriting);
-        if snoozed || !news {
+        if reason.is_none() && (snoozed || !rewriting) {
             return false;
-        }
-        let mut rewrites = self.window.files(app);
-        if !rewriting {
-            rewrites.retain(|r| r.written.saturating_sub(r.size) >= WORTH_NAMING);
-        }
-        rewrites.truncate(MAX_FILES);
-        let facts = facts(app);
-        if let Some(version) = facts.version {
-            self.versions.insert(app.clone(), version);
-        }
-        self.alerts.retain(|a| &a.app != app);
-        let id = self.next_id;
-        self.next_id += 1;
-        self.alerts.push(Alert {
-            id,
-            app: app.clone(),
-            today,
-            typical: percentile(&history, 50).filter(|_| history.len() >= TYPICAL_AFTER),
-            reason,
-            rewrites,
-            drive_total: facts.drive_total,
-            day,
-            rewritten: hours.iter().sum(),
-            hours: hours.len() as u32,
-            rewriting,
-            at_least: self.window.is_partial(),
-        });
-        if self.alerts.len() > MAX_ALERTS {
-            self.alerts.remove(0);
         }
         self.raised.insert(
             app.clone(),
             Raised {
-                volume: raised.volume || reason.is_some(),
-                rewriting: raised.rewriting || rewriting,
+                volume: if reason.is_some() { day } else { raised.volume },
+                rewriting: if rewriting && !snoozed {
+                    hour
+                } else {
+                    raised.rewriting
+                },
             },
         );
+        if !snoozed {
+            if !rewriting {
+                rewrites.retain(|r| r.written >= WORTH_NAMING);
+            }
+            rewrites.truncate(MAX_FILES);
+            let facts = facts(app);
+            if let Some(version) = facts.version {
+                self.versions.insert(app.clone(), version);
+            }
+            let id = self.next_id;
+            self.next_id += 1;
+            self.push_alert(Alert {
+                id,
+                app: app.clone(),
+                today,
+                typical: percentile(&history, 50).filter(|_| history.len() >= TYPICAL_AFTER),
+                reason,
+                rewrites,
+                drive_total: facts.drive_total,
+                day,
+                rewritten: hours.values().sum(),
+                hours: hours.len() as u32,
+                rewriting,
+                at_least: self.window.is_partial(),
+            });
+        }
+        // A snoozed day is no more normal than any other.
         let odd = reason.is_some();
         self.save_with(|store| if odd { store.mark_odd(app, day) } else { Ok(()) });
-        true
+        !snoozed
+    }
+
+    /// One alert waits per program. A new one takes over what the old one said that it does not.
+    fn push_alert(&mut self, mut new: Alert) {
+        if let Some(at) = self.alerts.iter().position(|a| a.app == new.app) {
+            let old = self.alerts.remove(at);
+            if new.reason.is_none() && old.reason.is_some() {
+                new.reason = old.reason;
+                if old.day != new.day {
+                    (new.day, new.today, new.typical) = (old.day, old.today, old.typical);
+                }
+            }
+            if !new.rewriting && old.rewriting {
+                new.rewriting = true;
+                new.rewrites = old.rewrites;
+                (new.rewritten, new.hours) = (old.rewritten, old.hours);
+                new.at_least |= old.at_least;
+            }
+        }
+        self.alerts.push(new);
+        if self.alerts.len() > MAX_ALERTS {
+            self.alerts.remove(0);
+        }
     }
 
     /// Alerts as the tray's user may see them.
@@ -306,8 +354,10 @@ impl Engine {
         let rewriting = serde_json::to_string(&self.window.keep()).unwrap_or_default();
         let expected = serde_json::to_string(&self.window.expected()).unwrap_or_default();
         let alerts = serde_json::to_string(&self.alerts).unwrap_or_default();
+        let mut raised: Vec<_> = self.raised.iter().collect();
+        raised.sort_by(|a, b| (&a.0.program, &a.0.publisher).cmp(&(&b.0.program, &b.0.publisher)));
+        let raised = serde_json::to_string(&raised).unwrap_or_default();
         let saved = self.store.atomically(|store| {
-            store.mark_running(day)?;
             for (app, bytes) in unsaved {
                 store.add_day(app, day, *bytes)?;
             }
@@ -315,6 +365,7 @@ impl Engine {
             store.keep(ALERTS, &alerts)?;
             store.keep(REWRITING, &rewriting)?;
             store.keep(EXPECTED_FILES, &expected)?;
+            store.keep(RAISED, &raised)?;
             also(store)
         });
         // Anything that fails to save stays in memory for next time.
@@ -334,7 +385,7 @@ impl Engine {
                 let alert = self.alerts.iter().find(|a| a.id == id).cloned();
                 let before = self.window.clone();
                 if let Some(a) = alert.filter(|a| !a.rewrites.is_empty()) {
-                    self.window.expect(&a.app, &a.rewrites, a.rewritten, a.hours);
+                    self.window.expect(&a.app, &a.rewrites, a.hours);
                 }
                 let answer = self.answer(id, |store, a| match a.reason {
                     Some(_) => store.set_expected(&a.app, a.day, a.today),
@@ -463,7 +514,7 @@ impl Engine {
         let ratio = alert
             .rewrites
             .iter()
-            .map(|r| r.written / r.size)
+            .map(|r| r.written / r.size.max(1))
             .max()
             .unwrap_or(1);
         share_text(
@@ -509,7 +560,7 @@ mod tests {
             rewritten: vec![],
         }
     }
-    fn rewrote(path: &str, bytes: u64) -> Activity {
+    fn rewrote(hour: u32, path: &str, bytes: u64) -> Activity {
         Activity {
             app: app("a.exe"),
             written: bytes,
@@ -517,6 +568,7 @@ mod tests {
                 path: path.into(),
                 size: 1_000,
                 bytes,
+                hour,
             }],
         }
     }
@@ -539,11 +591,13 @@ mod tests {
     fn spike(e: &mut Engine, day: u32, bytes: u64) -> usize {
         tick(e, day, day * 24, vec![wrote("a.exe", bytes)])
     }
+    /// Rewrite this much in this hour.
+    fn rewrite_in(e: &mut Engine, hour: u32, path: &str, bytes: u64) -> usize {
+        tick(e, hour / 24, hour, vec![rewrote(hour, path, bytes)])
+    }
     /// Rewrite steadily for six hours of this day.
     fn rewrite(e: &mut Engine, day: u32, path: &str) -> usize {
-        (0..6)
-            .map(|n| tick(e, day, day * 24 + n, vec![rewrote(path, 400 * MB)]))
-            .sum()
+        (0..6).map(|n| rewrite_in(e, day * 24 + n, path, 400 * MB)).sum()
     }
     fn alerts(e: &mut Engine) -> Vec<Alert> {
         match e.handle(Request::GetAlerts, 10) {
@@ -573,9 +627,9 @@ mod tests {
     fn steady_rewriting_is_reported_after_six_hours_with_its_files() {
         let mut e = engine();
         for n in 0..5 {
-            assert_eq!(tick(&mut e, 10, 240 + n, vec![rewrote(FILE, 400 * MB)]), 0);
+            assert_eq!(rewrite_in(&mut e, 240 + n, FILE, 400 * MB), 0);
         }
-        assert_eq!(tick(&mut e, 10, 245, vec![rewrote(FILE, 400 * MB)]), 1);
+        assert_eq!(rewrite_in(&mut e, 245, FILE, 400 * MB), 1);
         let a = &alerts(&mut e)[0];
         assert_eq!((a.reason, a.rewriting, a.at_least), (None, true, false));
         assert_eq!((a.rewritten, a.hours), (2_400 * MB, 6));
@@ -588,12 +642,7 @@ mod tests {
         let mut raised = 0;
         for day in 10..12 {
             for tick_ in 0..24 {
-                raised += tick(
-                    &mut e,
-                    day,
-                    day * 24 + 18 + tick_ / 6,
-                    vec![rewrote(FILE, 88 * MB)],
-                );
+                raised += rewrite_in(&mut e, day * 24 + 18 + tick_ / 6, FILE, 88 * MB);
             }
         }
         assert_eq!(raised, 1);
@@ -616,6 +665,125 @@ mod tests {
             (a.len(), a[0].reason, a[0].rewriting),
             (1, Some(Reason::DailyCap), true)
         );
+        assert_eq!(a[0].today, 62_400 * MB, "the total is of now");
+    }
+    #[test]
+    fn rewriting_that_stopped_is_not_reported_again() {
+        let mut e = engine();
+        for day in 10..12 {
+            rewrite(&mut e, day, FILE);
+        }
+        answer(&mut e, Request::Dismiss, 11);
+        for hour in 12 * 24..20 * 24 {
+            let little = tick(&mut e, hour / 24, hour, vec![rewrote(hour, FILE, 1_000)]);
+            assert_eq!(little, 0, "{hour}");
+        }
+    }
+    #[test]
+    fn midnight_does_not_repeat_an_alert() {
+        let mut e = engine();
+        let raised: usize = (258..270)
+            .map(|hour| rewrite_in(&mut e, hour, FILE, 400 * MB))
+            .sum();
+        assert_eq!(raised, 1);
+    }
+    #[test]
+    fn a_dismissed_alert_is_not_repeated_by_a_restart() {
+        let disk = Restartable::new("dismissed");
+        let mut e = disk.start();
+        spike(&mut e, 10, 60 * GB);
+        rewrite(&mut e, 10, FILE);
+        answer(&mut e, Request::Dismiss, 10);
+        drop(e);
+        let mut e = disk.start();
+        assert_eq!(spike(&mut e, 10, 1), 0);
+        assert_eq!(rewrite_in(&mut e, 246, FILE, 400 * MB), 0);
+    }
+    #[test]
+    fn after_a_restart_an_alert_waits_until_it_can_name_files() {
+        let disk = Restartable::new("nameless");
+        let mut e = disk.start();
+        rewrite(&mut e, 10, FILE);
+        drop(e);
+        let mut e = disk.start();
+        let before = alerts(&mut e);
+        assert_eq!(spike(&mut e, 11, 1_000), 0);
+        assert_eq!(alerts(&mut e), before);
+        let other = r"C:\Acme\other.db";
+        assert_eq!(rewrite_in(&mut e, 266, other, 40 * MB), 0);
+        assert_eq!(rewrite_in(&mut e, 266, other, 10 * MB), 1);
+        assert_eq!(alerts(&mut e)[0].rewrites[0].path, other);
+    }
+    #[test]
+    fn a_volume_alert_keeps_what_a_waiting_one_said_about_files() {
+        let disk = Restartable::new("takeover");
+        let mut e = disk.start();
+        rewrite(&mut e, 10, FILE);
+        drop(e);
+        let mut e = disk.start();
+        assert_eq!(spike(&mut e, 11, 60 * GB), 1);
+        let a = &alerts(&mut e)[0];
+        assert_eq!((a.day, a.today, a.rewriting), (11, 60 * GB, true));
+        assert_eq!((a.rewrites[0].path.as_str(), a.rewritten), (FILE, 2_400 * MB));
+    }
+    #[test]
+    fn a_rewriting_alert_keeps_the_day_of_a_waiting_volume_alert() {
+        let mut e = engine();
+        spike(&mut e, 10, 60 * GB);
+        rewrite(&mut e, 11, FILE);
+        let a = &alerts(&mut e)[0];
+        assert_eq!((a.day, a.today, a.rewriting), (10, 60 * GB, true));
+        assert_eq!(a.reason, Some(Reason::DailyCap));
+    }
+    #[test]
+    fn snoozed_days_do_not_become_normal() {
+        let mut e = engine();
+        for day in 1..=7 {
+            spike(&mut e, day, GB / 10);
+        }
+        let mut raised = Vec::new();
+        for day in 8..40 {
+            if spike(&mut e, day, 5 * GB) > 0 {
+                raised.push(day);
+                answer(&mut e, Request::Snooze, day);
+            }
+        }
+        assert_eq!(raised, [8, 15, 22, 29, 36]);
+    }
+    #[test]
+    fn expected_said_after_midnight_is_about_the_day_of_the_alert() {
+        let mut e = engine();
+        spike(&mut e, 10, 60 * GB);
+        spike(&mut e, 11, GB);
+        answer(&mut e, Request::Expected, 11);
+        assert_eq!(spike(&mut e, 12, 170 * GB), 0);
+    }
+    #[test]
+    fn a_volume_alert_names_only_files_rewritten_a_lot() {
+        let mut e = engine();
+        rewrite_in(&mut e, 240, "little", 99 * MB);
+        rewrite_in(&mut e, 240, "much", 100 * MB);
+        spike(&mut e, 10, 60 * GB);
+        let a = &alerts(&mut e)[0];
+        assert_eq!((a.rewrites.len(), a.rewrites[0].path.as_str()), (1, "much"));
+    }
+    #[test]
+    fn many_files_with_random_names_stay_expected() {
+        let mut e = engine();
+        let mut raised = 0;
+        for hour in 0..96u32 {
+            let files = (0..100u32)
+                .map(|n| {
+                    let name = format!(r"C:\Acme\{:x}.tmp", (hour * 100 + n).wrapping_mul(2_654_435_761));
+                    rewrote(240 + hour, &name, 4 * MB)
+                })
+                .collect();
+            if tick(&mut e, 10 + hour / 24, 240 + hour, files) > 0 {
+                raised += 1;
+                answer(&mut e, Request::Expected, 10 + hour / 24);
+            }
+        }
+        assert_eq!(raised, 1);
     }
     #[test]
     fn lost_events_make_the_figures_minimums() {
@@ -642,7 +810,7 @@ mod tests {
     fn an_alert_stays_when_its_answer_cannot_be_saved() {
         for (table, request) in [
             ("expected", Request::Expected as fn(u64) -> Request),
-            ("mutes", Request::Snooze),
+            ("snoozed", Request::Snooze),
             ("kept", Request::Dismiss),
         ] {
             let disk = Restartable::new("unanswered");
@@ -677,8 +845,10 @@ mod tests {
         answer(&mut e, Request::Expected, 10);
         for day in 11..14 {
             for hour in 0..24 {
-                let same = rewrote(r"C:\Acme\w-12.db", 500 * MB);
-                assert_eq!(tick(&mut e, day, day * 24 + hour, vec![same]), 0);
+                assert_eq!(
+                    rewrite_in(&mut e, day * 24 + hour, r"C:\Acme\w-12.db", 500 * MB),
+                    0
+                );
             }
         }
         assert_eq!(rewrite(&mut e, 14, r"C:\Acme\cache.db"), 1);
@@ -742,12 +912,12 @@ mod tests {
         let mut e = disk.start();
         spike(&mut e, 10, 30 * GB);
         for n in 0..5 {
-            tick(&mut e, 10, 240 + n, vec![rewrote(FILE, 400 * MB)]);
+            rewrite_in(&mut e, 240 + n, FILE, 400 * MB);
         }
         e.save();
         drop(e);
         let mut e = disk.start();
-        assert_eq!(tick(&mut e, 10, 245, vec![rewrote(FILE, 400 * MB)]), 1);
+        assert_eq!(rewrite_in(&mut e, 245, FILE, 400 * MB), 1);
         assert!(alerts(&mut e)[0].rewriting);
         assert_eq!(spike(&mut e, 10, 20 * GB), 1, "30 + 20 GB passes the daily cap");
     }
@@ -771,7 +941,7 @@ mod tests {
         let before = alerts(&mut e);
         drop(e);
         let mut e = disk.start();
-        assert_eq!(tick(&mut e, 10, 246, vec![rewrote(FILE, 400 * MB)]), 0);
+        assert_eq!(rewrite_in(&mut e, 246, FILE, 400 * MB), 0);
         assert_eq!(alerts(&mut e), before);
         answer(&mut e, Request::Expected, 10);
         drop(e);
@@ -964,7 +1134,9 @@ mod tests {
     fn an_alert_lists_only_the_worst_files() {
         let mut e = engine();
         for hour in 0..6 {
-            let files = (0..100).map(|n| rewrote(&format!("f{n}"), 4 * MB + n)).collect();
+            let files = (0..100)
+                .map(|n| rewrote(240 + hour, &format!("f{n}"), 4 * MB + n))
+                .collect();
             tick(&mut e, 10, 240 + hour, files);
         }
         let a = alerts(&mut e);

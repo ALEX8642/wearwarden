@@ -60,11 +60,12 @@ If not, Windows warns about an unknown publisher; the README says so.
 
 ## Known issues
 - The pipe has no read timeout.
-- A queued trace can hold a reused process ID.
-- A file name lookup that hangs costs one thread until the service restarts.
+- A file name lookup that hangs costs one thread, three at most, until the service restarts.
+- A rename that fails is taken to have worked, as the trace does not match results to requests.
+- A program that replaces its own file just before its signature is checked is judged by the new file.
+- The 20-times count is not saved, so a large file rewritten slowly on a PC restarted daily can be missed.
 - The tray stays closed after a silent update.
 - A community list near 5 MB can exceed the 6 MB pipe message limit.
 - A badly wrong system clock can erase all history.
-- Excluded launchers are inspected again after each reboot.
 - Other accounts' program names (not paths) appear in "Top writers".
 - Access to the pipe by a second local user is untested.

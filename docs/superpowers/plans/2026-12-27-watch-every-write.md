@@ -13,13 +13,11 @@
 - Losing events may only make a program look better.
 
 ## Tasks
-1. **Meter** (`core/src/meter.rs`, replaces `rewrite::find_rewrites` and `tracefilter::Totals`).
-   `Meter::write(program: &Arc<str>, path, bytes, end, hour)`, `rename(from, to)`, `unsized_files() -> Vec<String>`,
-   `sized(path, length)`, `drain(hour) -> Vec<Drained { program, written, rewritten: Vec<Rewritten { path, size, bytes }> }>`.
-   Case of a path does not matter. A file waits for its real length before any of it counts as rewritten. Files not
-   written for 24 hours are forgotten; at the limit, those least rewritten go first.
-2. **Rule and window** (`rules::is_rewriting(hours)`, `core/src/window.rs`). Per program: rewritten bytes per awake hour
-   and per file pattern (numbers ignored). `Window::{awake, add, uncovered, files, expect, save, restore}`.
+1. **Meter** (`core/src/meter.rs`). Bytes per file, hour and program, and the furthest position written to.
+   `Meter::{wrote(program, bytes), write(program, path, bytes, end, hour), rename(from, to), drain(since)}`.
+   Case of a path does not matter. At the limit, the files least rewritten go first.
+2. **Rule and window** (`rules::is_rewriting(hours, now)`, `core/src/window.rs`). Per program: rewritten bytes per awake
+   hour and per file pattern (numbers ignored).
 3. **Store.** Tables `expected` (volume) and `odd` (alerted days, not history). Totals from older versions are dropped
    once: they counted network and pipes.
 4. **Engine.** `tick(day, hour, activity, facts) -> usize` raises alerts itself; `Inspect`, the queue and the first-hour and
@@ -36,3 +34,9 @@
 - Clock changes, midnight, standby of hours, a restart in the middle of the window.
 - A process id reused between two programs; a program that has already ended.
 - A build or index run writing 100,000 files.
+
+## After review
+Four reviewers read the branch. The largest change that came of it: no file lengths are looked up any more. Fixed too:
+alerts without file names after a restart, repeats after midnight or a restart, "expected" for many or randomly named
+files, a count that never expired, blame for another program's writes, reused process ids, and files closed long ago
+kept in memory. What was left is in the roadmap's known issues.

@@ -4,9 +4,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 const HOURS: usize = 24;
+/// An hour counts as awake after this many ticks: in standby Windows wakes for moments only.
+const TICKS: u32 = 10;
 /// Bounds memory if a program rewrites a vast number of files.
 const MOST_FILES: usize = 500;
 const OTHERS: &str = "(other files)";
+/// With more than this, what is expected is remembered by folder, or for the whole program.
+const MOST_PATTERNS: usize = 20;
+const ANY_FILE: &str = "*";
 /// How far over what the user expected is worth saying again.
 const REALERT_MULTIPLE: u64 = 3;
 /// Less than this over the whole window is not kept across restarts.
@@ -20,13 +25,25 @@ pub struct Rewrite {
     pub size: u64,
 }
 
-type Hours = BTreeMap<u32, u64>;
+/// Bytes by hour.
+pub type Hours = BTreeMap<u32, u64>;
 
 #[derive(Debug, Clone, Default)]
 struct Files {
     path: String,
     size: u64,
     hours: Hours,
+}
+
+impl Files {
+    fn written(&self) -> u64 {
+        self.hours.values().sum()
+    }
+
+    fn absorb(&mut self, other: &Files) {
+        self.size = self.size.max(other.size);
+        add_hours(&mut self.hours, &other.hours);
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -36,7 +53,7 @@ struct App {
     files: HashMap<String, Files>,
 }
 
-/// Bytes an hour the user called expected, by file pattern.
+/// Bytes an hour the user called expected, by file pattern, folder (`c:\acme\*`) or `*`.
 pub type Expected = BTreeMap<String, u64>;
 
 /// What is kept across restarts: totals only, no file names.
@@ -50,41 +67,85 @@ pub struct Kept {
 #[derive(Debug, Clone, Default)]
 pub struct Window {
     awake: BTreeSet<u32>,
+    /// The hour now, and the ticks in it so far.
+    ticks: (u32, u32),
     /// The last hour in which some writes were missed.
     lost: Option<u32>,
     apps: HashMap<AppKey, App>,
     expected: HashMap<AppKey, Expected>,
 }
 
-/// A path without its numbers, as programs number their files: `w-000011.db` becomes `w-#.db`.
+fn add_hours(to: &mut Hours, from: &Hours) {
+    for (hour, bytes) in from {
+        *to.entry(*hour).or_default() += bytes;
+    }
+}
+
+/// The average over the hours that had any.
+fn rate(hours: &Hours) -> u64 {
+    hours.values().sum::<u64>() / hours.len().max(1) as u64
+}
+
+/// A path without what programs number their files with: `w-000011.db` becomes `w-#.db`, and so do
+/// `w-3fa9c1.db` and other random names.
 pub fn pattern(path: &str) -> String {
+    let path = path.to_lowercase();
     let mut out = String::with_capacity(path.len());
-    for c in path.to_lowercase().chars() {
-        if !c.is_ascii_digit() {
-            out.push(c);
-        } else if !out.ends_with('#') {
+    for part in path.split_inclusive(|c: char| !c.is_ascii_alphanumeric()) {
+        let word = part.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
+        let bytes = word.as_bytes();
+        let is_digit = |i: usize| bytes[i].is_ascii_digit();
+        let numbers = (0..bytes.len())
+            .filter(|i| is_digit(*i) && (*i == 0 || !is_digit(i - 1)))
+            .count();
+        let hex = bytes.iter().all(u8::is_ascii_hexdigit);
+        if numbers > 1 || (hex && (numbers > 0 || word.len() >= 4)) {
             out.push('#');
+        } else {
+            for c in word.chars() {
+                if !c.is_ascii_digit() {
+                    out.push(c);
+                } else if !out.ends_with('#') {
+                    out.push('#');
+                }
+            }
         }
+        out.push_str(&part[word.len()..]);
     }
     out
 }
 
+fn folder(path: &str) -> String {
+    let pattern = pattern(path);
+    let end = pattern.rfind('\\').map_or(0, |at| at + 1);
+    format!("{}{ANY_FILE}", &pattern[..end])
+}
+
 impl Window {
-    /// The PC is awake in this hour. Hours count up from any start.
+    /// Call about once a minute while the PC is awake.
     pub fn awake(&mut self, hour: u32) {
-        if self.awake.last() == Some(&hour) {
-            return;
+        if self.ticks.0 != hour {
+            self.ticks = (hour, 0);
         }
+        self.ticks.1 += 1;
         // Hours still to come mean the clock was wrong before.
-        self.awake.retain(|h| *h <= hour);
+        let clock_changed = self.awake.last().is_some_and(|last| *last > hour);
+        if clock_changed || (self.ticks.1 >= TICKS && !self.awake.contains(&hour)) {
+            self.awake.retain(|h| *h <= hour);
+            self.count_hour(hour);
+        }
+    }
+
+    fn count_hour(&mut self, hour: u32) {
         self.awake.insert(hour);
         while self.awake.len() > HOURS {
             self.awake.pop_first();
         }
         let first = self.awake.first().copied().unwrap_or(hour);
-        self.lost = self.lost.filter(|h| (first..=hour).contains(h));
+        let last = self.awake.last().copied().unwrap_or(hour);
+        self.lost = self.lost.filter(|h| (first..=last).contains(h));
         let keep = |hours: &mut Hours| {
-            hours.retain(|h, _| (first..=hour).contains(h));
+            hours.retain(|h, _| (first..=last).contains(h));
             !hours.is_empty()
         };
         self.apps.retain(|_, app| {
@@ -93,23 +154,49 @@ impl Window {
         });
     }
 
-    pub fn add(&mut self, app: &AppKey, hour: u32, new: &Rewritten) {
-        let app = self.apps.entry(app.clone()).or_default();
-        let mut key = new.path.to_lowercase();
-        let mut path = new.path.as_str();
-        if app.files.len() >= MOST_FILES && !app.files.contains_key(&key) {
-            (key, path) = (OTHERS.into(), OTHERS);
+    /// The first hour that still matters.
+    pub fn since(&self) -> u32 {
+        match self.awake.first() {
+            Some(first) if self.awake.len() == HOURS => *first,
+            _ => 0,
         }
-        let file = app.files.entry(key).or_insert_with(|| Files {
-            path: path.to_string(),
-            ..Files::default()
-        });
-        file.size = file.size.max(new.size);
-        *file.hours.entry(hour).or_default() += new.bytes;
+    }
+
+    pub fn add(&mut self, app: &AppKey, new: &Rewritten) {
+        if !self.awake.contains(&new.hour) {
+            self.count_hour(new.hour);
+        }
+        let app = self.apps.entry(app.clone()).or_default();
+        let mut file = Files {
+            path: new.path.clone(),
+            size: new.size,
+            hours: Hours::from([(new.hour, new.bytes)]),
+        };
+        let mut key = new.path.to_lowercase();
+        if app.files.len() >= MOST_FILES && !app.files.contains_key(&key) {
+            // The smallest joins the others, whichever that is.
+            let least = app
+                .files
+                .iter()
+                .filter(|(key, f)| *key != OTHERS && f.written() < new.bytes)
+                .min_by_key(|(_, f)| f.written())
+                .map(|(key, _)| key.clone());
+            if let Some(least) = least.and_then(|key| app.files.remove(&key)) {
+                app.files.insert(key, file);
+                file = least;
+            }
+            file.path = OTHERS.into();
+            key = OTHERS.into();
+        }
+        app.files
+            .entry(key)
+            .and_modify(|f| f.absorb(&file))
+            .or_insert(file);
     }
 
     /// Some writes in this hour were not seen.
     pub fn lost(&mut self, hour: u32) {
+        self.count_hour(hour);
         self.lost = Some(hour);
     }
 
@@ -126,39 +213,36 @@ impl Window {
         let Some(expected) = self.expected.get(app) else {
             return found.files.values().collect();
         };
-        let mut patterns: HashMap<String, (Hours, Vec<&Files>)> = HashMap::new();
+        let mut unexpected = Vec::new();
+        let mut covered: HashMap<String, (Hours, Vec<&Files>)> = HashMap::new();
         for file in found.files.values() {
-            let p = patterns.entry(pattern(&file.path)).or_default();
-            for (hour, bytes) in &file.hours {
-                *p.0.entry(*hour).or_default() += bytes;
-            }
-            p.1.push(file);
-        }
-        patterns
-            .into_iter()
-            .filter(|(pattern, (hours, _))| {
-                let limit = expected
-                    .get(pattern)
-                    .map_or(0, |rate| rate.saturating_mul(REALERT_MULTIPLE));
-                hours.values().sum::<u64>() / hours.len().max(1) as u64 >= limit
-            })
-            .flat_map(|(_, (_, files))| files)
-            .collect()
-    }
-
-    fn hours(&self, app: &AppKey) -> Hours {
-        let mut hours = self.apps.get(app).map(|a| a.restored.clone()).unwrap_or_default();
-        for file in self.unexpected(app) {
-            for (hour, bytes) in &file.hours {
-                *hours.entry(*hour).or_default() += bytes;
+            let covering = [pattern(&file.path), folder(&file.path), ANY_FILE.into()]
+                .into_iter()
+                .find(|p| expected.contains_key(p));
+            match covering {
+                Some(p) => {
+                    let together = covered.entry(p).or_default();
+                    add_hours(&mut together.0, &file.hours);
+                    together.1.push(file);
+                }
+                None => unexpected.push(file),
             }
         }
-        hours
+        for (p, (hours, files)) in covered {
+            if rate(&hours) >= expected[&p].saturating_mul(REALERT_MULTIPLE) {
+                unexpected.extend(files);
+            }
+        }
+        unexpected
     }
 
     /// Bytes rewritten in each hour that had any, leaving out what the user expects.
-    pub fn rewritten(&self, app: &AppKey) -> Vec<u64> {
-        self.hours(app).into_values().collect()
+    pub fn rewritten(&self, app: &AppKey) -> Hours {
+        let mut hours = self.apps.get(app).map(|a| a.restored.clone()).unwrap_or_default();
+        for file in self.unexpected(app) {
+            add_hours(&mut hours, &file.hours);
+        }
+        hours
     }
 
     /// The files behind `rewritten`, worst first.
@@ -168,7 +252,7 @@ impl Window {
             .into_iter()
             .map(|f| Rewrite {
                 path: f.path.clone(),
-                written: f.hours.values().sum::<u64>().saturating_add(f.size),
+                written: f.written(),
                 size: f.size,
             })
             .collect();
@@ -176,19 +260,43 @@ impl Window {
         files
     }
 
-    /// The user expects these files to be rewritten: `rewritten` bytes in all over `hours` hours.
-    pub fn expect(&mut self, app: &AppKey, files: &[Rewrite], rewritten: u64, hours: u32) {
-        let listed: u64 = files.iter().map(|f| f.written).sum();
-        let mut by_pattern: HashMap<String, u64> = HashMap::new();
-        for f in files {
-            *by_pattern.entry(pattern(&f.path)).or_default() += f.written;
+    /// The user expects what `app` rewrites now, and the files `listed` in the alert they answered,
+    /// which was about `hours` hours.
+    pub fn expect(&mut self, app: &AppKey, listed: &[Rewrite], hours: u32) {
+        let mut files: Vec<(String, Hours)> = self
+            .unexpected(app)
+            .into_iter()
+            .map(|f| (f.path.clone(), f.hours.clone()))
+            .collect();
+        // After a restart the alert may be all that still knows them.
+        let known = self.apps.get(app).map(|a| &a.files);
+        for f in listed {
+            if !known.is_some_and(|known| known.contains_key(&f.path.to_lowercase())) {
+                let hours = hours.max(1);
+                files.push((
+                    f.path.clone(),
+                    (0..hours).map(|h| (h, f.written / u64::from(hours))).collect(),
+                ));
+            }
         }
-        let hourly = rewritten as f64 / f64::from(hours.max(1));
         let expected = self.expected.entry(app.clone()).or_default();
-        for (pattern, written) in by_pattern {
-            let rate = (hourly * written as f64 / listed.max(1) as f64) as u64;
-            let e = expected.entry(pattern).or_default();
-            *e = rate.max(1).max(*e);
+        let room = MOST_PATTERNS * 5 - expected.len().min(MOST_PATTERNS * 5);
+        let anything = |_: &str| ANY_FILE.to_string();
+        let ways: [&dyn Fn(&str) -> String; 3] = [&pattern, &folder, &anything];
+        for way in ways {
+            let mut rates: HashMap<String, Hours> = HashMap::new();
+            for (path, hours) in &files {
+                add_hours(rates.entry(way(path)).or_default(), hours);
+            }
+            let last = rates.contains_key(ANY_FILE);
+            if !last && (rates.len() > MOST_PATTERNS.min(room) || rates.contains_key(OTHERS)) {
+                continue;
+            }
+            for (pattern, hours) in rates {
+                let e = expected.entry(pattern).or_default();
+                *e = rate(&hours).max(1).max(*e);
+            }
+            break;
         }
         if let Some(app) = self.apps.get_mut(app) {
             // It cannot be told apart from what was just answered.
@@ -210,7 +318,7 @@ impl Window {
         let mut apps: Vec<_> = self
             .apps
             .keys()
-            .map(|app| (app.clone(), self.hours(app).into_iter().collect::<Vec<_>>()))
+            .map(|app| (app.clone(), self.rewritten(app).into_iter().collect::<Vec<_>>()))
             .filter(|(_, hours)| hours.iter().map(|h| h.1).sum::<u64>() >= WORTH_KEEPING)
             .collect();
         apps.sort_by(|a, b| (&a.0.program, &a.0.publisher).cmp(&(&b.0.program, &b.0.publisher)));
@@ -256,40 +364,98 @@ mod tests {
             path: path.into(),
             size: MB,
             bytes,
+            hour,
         };
-        w.add(&app(), hour, &new);
+        w.add(&app(), &new);
     }
+    fn stay_awake(w: &mut Window, hour: u32) {
+        for _ in 0..TICKS {
+            w.awake(hour);
+        }
+    }
+    /// Answer an alert that lists the 20 worst files.
     fn expect(w: &mut Window) {
-        let hours = w.rewritten(&app());
-        let files = w.files(&app());
-        w.expect(&app(), &files, hours.iter().sum(), hours.len() as u32);
+        let mut files = w.files(&app());
+        files.truncate(20);
+        let hours = w.rewritten(&app()).len() as u32;
+        w.expect(&app(), &files, hours);
+        assert!(w.rewritten(&app()).is_empty());
+    }
+    fn total(w: &Window) -> u64 {
+        w.rewritten(&app()).values().sum()
     }
 
     #[test]
-    fn numbers_and_case_do_not_make_another_pattern() {
-        assert_eq!(pattern(r"C:\S\w-000011.db"), pattern(r"c:\s\W-12.db"));
-        assert_ne!(pattern(r"C:\w-1.db"), pattern(r"C:\w-1.db-wal"));
+    fn numbers_case_and_random_names_do_not_make_another_pattern() {
+        for (a, b) in [
+            (r"C:\S\w-000011.db", r"c:\s\W-12.db"),
+            (r"C:\S\3fa9c1.tmp", r"C:\S\00beef.tmp"),
+            (r"C:\S\3fa9c1.tmp", r"C:\S\facade.tmp"),
+            (r"C:\S\x7k2q9.tmp", r"C:\S\1b2zz3.tmp"),
+            (
+                r"C:\S\{0a1b2c3d-abcd-4f5a-9b8c-7d6e5f4a3b2c}.bin",
+                r"C:\S\{ffffffff-1234-beef-aaaa-000000000000}.bin",
+            ),
+        ] {
+            assert_eq!(pattern(a), pattern(b));
+        }
+        for (a, b) in [
+            (r"C:\w-1.db", r"C:\w-1.db-wal"),
+            (r"C:\index.json", r"C:\state.json"),
+            (r"C:\a\x.db", r"C:\b\x.db"),
+        ] {
+            assert_ne!(pattern(a), pattern(b));
+        }
+        assert_eq!(pattern(r"C:\Prüfung\é1.db"), r"c:\prüfung\é#.db");
+        assert_eq!(folder(r"C:\S\7\x.db"), r"c:\s\#\*");
     }
     #[test]
     fn only_awake_hours_count_towards_the_window() {
         let mut w = Window::default();
+        assert_eq!(w.since(), 0);
         for day in 0..6 {
             for hour in 0..4 {
                 write(&mut w, day * 24 + hour, "x", MB);
             }
         }
-        assert_eq!(w.rewritten(&app()), [MB; 24]);
-        w.awake(200);
-        assert_eq!(w.rewritten(&app()).len(), 23);
+        assert_eq!((w.rewritten(&app()).len(), total(&w)), (24, 24 * MB));
+        assert_eq!(w.since(), 0);
+        stay_awake(&mut w, 200);
+        assert_eq!((w.rewritten(&app()).len(), w.since()), (23, 1));
+    }
+    #[test]
+    fn waking_for_a_moment_does_not_count_as_an_hour() {
+        let mut w = Window::default();
+        write(&mut w, 0, "x", MB);
+        for hour in 1..100 {
+            for _ in 1..TICKS {
+                w.awake(hour);
+            }
+        }
+        assert_eq!(total(&w), MB);
+        assert_eq!(w.awake.len(), 1);
     }
     #[test]
     fn a_program_that_stopped_is_forgotten() {
         let mut w = Window::default();
         write(&mut w, 0, "x", MB);
         for hour in 1..=24 {
-            w.awake(hour);
+            stay_awake(&mut w, hour);
         }
         assert!(w.apps.is_empty());
+    }
+    #[test]
+    fn writes_from_earlier_hours_keep_their_hour() {
+        let mut w = Window::default();
+        write(&mut w, 5, "x", MB);
+        let earlier = Rewritten {
+            path: "x".into(),
+            size: MB,
+            bytes: 2 * MB,
+            hour: 3,
+        };
+        w.add(&app(), &earlier);
+        assert_eq!(w.rewritten(&app()), Hours::from([(3, 2 * MB), (5, MB)]));
     }
     #[test]
     fn a_clock_that_was_ahead_does_not_blind_the_window() {
@@ -299,7 +465,7 @@ mod tests {
         }
         write(&mut w, 10, "x", MB);
         write(&mut w, 11, "x", MB);
-        assert_eq!(w.rewritten(&app()), [MB; 2]);
+        assert_eq!(w.rewritten(&app()), Hours::from([(10, MB), (11, MB)]));
     }
     #[test]
     fn expected_covers_a_full_day_at_the_same_rate_and_renumbered_files() {
@@ -310,7 +476,7 @@ mod tests {
         expect(&mut w);
         for hour in 6..60 {
             write(&mut w, hour, "w-12.db", 500 * MB);
-            assert!(w.rewritten(&app()).is_empty(), "{hour}");
+            assert_eq!(total(&w), 0, "{hour}");
         }
     }
     #[test]
@@ -321,25 +487,60 @@ mod tests {
         }
         expect(&mut w);
         write(&mut w, 6, "other.log", 7 * MB);
-        assert_eq!(w.rewritten(&app()), [7 * MB]);
+        assert_eq!(total(&w), 7 * MB);
         assert_eq!(w.files(&app())[0].path, "other.log");
         for hour in 7..40 {
             write(&mut w, hour, "w-11.db", 1300 * MB);
         }
-        assert!(w.rewritten(&app()).iter().sum::<u64>() > 20_000 * MB);
+        assert!(total(&w) > 20_000 * MB);
     }
     #[test]
-    fn expected_scales_to_files_the_alert_did_not_list() {
+    fn expected_covers_many_files_by_folder_but_not_other_folders() {
         let mut w = Window::default();
+        let letter = |n: u32| (b'g' + (n % 20) as u8) as char;
         for hour in 0..6 {
             for n in 0..100 {
-                write(&mut w, hour, &format!("{n}.tmp"), 4 * MB);
+                let name = format!(r"C:\Acme\{}{}zz.tmp", letter(n), letter(n / 20));
+                write(&mut w, hour, &name, 4 * MB);
             }
         }
-        let mut files = w.files(&app());
-        files.truncate(20);
-        w.expect(&app(), &files, 2400 * MB, 6);
-        assert!(w.rewritten(&app()).is_empty());
+        expect(&mut w);
+        assert_eq!(w.expected[&app()].keys().collect::<Vec<_>>(), [r"c:\acme\*"]);
+        write(&mut w, 6, r"C:\Acme\new.tmp", 400 * MB);
+        assert_eq!(total(&w), 0);
+        write(&mut w, 6, r"C:\Elsewhere\new.tmp", 400 * MB);
+        assert_eq!(total(&w), 400 * MB);
+    }
+    #[test]
+    fn countless_expected_files_cover_the_program_up_to_three_times() {
+        let mut w = Window::default();
+        for hour in 0..6 {
+            for n in 0..1000 {
+                write(&mut w, hour, &format!(r"C:\{n}\f"), MB);
+            }
+        }
+        expect(&mut w);
+        write(&mut w, 6, r"D:\big", 100 * MB);
+        assert_eq!(total(&w), 0);
+        for hour in 7..40 {
+            write(&mut w, hour, r"D:\big", 3_100 * MB);
+        }
+        assert!(total(&w) > 0);
+    }
+    #[test]
+    fn answers_do_not_pile_up_without_end() {
+        let mut w = Window::default();
+        let letters = |n: u32| {
+            let l = |n: u32| (b'g' + (n % 20) as u8) as char;
+            [l(n), l(n / 20), l(n / 400)].iter().collect::<String>()
+        };
+        for n in 0..1000 {
+            write(&mut w, n, &format!(r"C:\{}\f", letters(n)), MB);
+            if total(&w) > 0 {
+                expect(&mut w);
+            }
+        }
+        assert!(w.expected[&app()].len() <= MOST_PATTERNS * 5 + 1);
     }
     #[test]
     fn a_restart_keeps_totals_but_no_file_names() {
@@ -354,33 +555,59 @@ mod tests {
         again.restore(serde_json::from_str(&text).unwrap());
         assert!(again.is_partial());
         write(&mut again, 5, r"C:\secret.db", 400 * MB);
-        assert_eq!(again.rewritten(&app()), [400 * MB; 6]);
+        assert_eq!((again.rewritten(&app()).len(), total(&again)), (6, 2_400 * MB));
         // All six hours are answered for, not only the one since the restart.
-        let files = again.files(&app());
-        again.expect(&app(), &files, 2400 * MB, 6);
+        expect(&mut again);
         write(&mut again, 6, r"C:\secret.db", 900 * MB);
-        assert!(again.rewritten(&app()).is_empty());
+        assert_eq!(total(&again), 0);
+    }
+    #[test]
+    fn small_totals_are_not_kept_but_others_are() {
+        let mut w = Window::default();
+        write(&mut w, 0, "x", 9 * MB);
+        assert!(w.keep().apps.is_empty());
+        write(&mut w, 0, "x", MB);
+        assert_eq!(w.keep().apps.len(), 1);
+    }
+    #[test]
+    fn an_alert_from_before_a_restart_says_what_was_expected() {
+        let mut w = Window::default();
+        let listed = [Rewrite {
+            path: r"C:\a.db".into(),
+            written: 2_400 * MB,
+            size: MB,
+        }];
+        w.expect(&app(), &listed, 6);
+        for hour in 0..24 {
+            write(&mut w, hour, r"C:\a.db", 400 * MB);
+        }
+        assert_eq!(total(&w), 0);
     }
     #[test]
     fn lost_events_matter_only_while_in_the_window() {
         let mut w = Window::default();
-        w.awake(0);
+        stay_awake(&mut w, 0);
         w.lost(0);
-        w.awake(1);
+        stay_awake(&mut w, 1);
         assert!(w.is_partial());
         for hour in 2..=24 {
-            w.awake(hour);
+            stay_awake(&mut w, hour);
         }
         assert!(!w.is_partial());
     }
     #[test]
-    fn countless_files_are_counted_together() {
+    fn countless_files_are_counted_together_and_the_worst_keeps_its_name() {
         let mut w = Window::default();
         for n in 0..5_000 {
             write(&mut w, 0, &format!("f{n}"), MB);
         }
-        assert_eq!(w.rewritten(&app()), [5_000 * MB]);
-        assert_eq!(w.files(&app()).len(), MOST_FILES + 1);
-        assert_eq!(w.files(&app())[0].path, OTHERS);
+        write(&mut w, 0, "culprit.db", 5_000 * MB);
+        assert_eq!(total(&w), 10_000 * MB);
+        let files = w.files(&app());
+        assert_eq!(files.len(), MOST_FILES + 1);
+        assert_eq!(
+            (files[0].path.as_str(), files[1].path.as_str()),
+            ("culprit.db", OTHERS)
+        );
     }
 }
