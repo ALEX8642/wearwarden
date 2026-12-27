@@ -14,7 +14,7 @@ written more than 20 times over.
 
 | Log | Hours | Most rewritten | Next |
 |---|---|---|---|
-| Laptop | 24 | Intel esrv_svc 10.2 GB, in 20 separate hours | Windows Search 0.6 GB |
+| Laptop | 24 | Intel esrv_svc 10.6 GB, in 20 separate hours | Windows Search 0.6 GB |
 | Desktop, game and downloads | 4.7 | a game's shader cache 3.4 GB, mostly in 2 hours | Windows Search 3.0 GB, in 4 hours |
 | Desktop, ordinary day | 13.2 | svchost 0.14 GB | CompatTelRunner 0.10 GB |
 
