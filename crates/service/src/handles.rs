@@ -83,12 +83,12 @@ fn all_handles() -> Vec<Entry> {
     }
 }
 
-/// Paths of the disk files among `objects` that any of `pids` holds open.
-pub fn names(pids: &[u32], objects: &HashSet<usize>) -> HashMap<usize, String> {
+/// Paths of the disk files among `objects` that some process holds open.
+pub fn names(objects: &HashSet<usize>) -> HashMap<usize, String> {
     let mut found = HashMap::new();
     for entry in all_handles() {
         let pid = entry.pid as u32;
-        if !pids.contains(&pid) || !objects.contains(&entry.object) || found.contains_key(&entry.object) {
+        if !objects.contains(&entry.object) || found.contains_key(&entry.object) {
             continue;
         }
         if let Some(path) = path_of(pid, entry.handle) {

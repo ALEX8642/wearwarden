@@ -60,6 +60,16 @@ pub fn judge(
     above_others.then_some(Reason::AboveCommunity)
 }
 
+/// Whether rewriting is steady enough to matter. `hours` holds the bytes rewritten in each of the
+/// last 24 hours the PC was awake. There is no "normal" here: long-lasting waste is still waste.
+/// The limits come from the logs in the design; tune them with `examples/replay.rs`.
+pub fn is_rewriting(hours: &[u64]) -> bool {
+    const TOTAL: u64 = 2 * GB;
+    const IN_AN_HOUR: u64 = GB / 20;
+    const HOURS: usize = 6;
+    hours.iter().sum::<u64>() >= TOTAL && hours.iter().filter(|h| **h >= IN_AN_HOUR).count() >= HOURS
+}
+
 fn median(days: &[u64]) -> u64 {
     let mut sorted = days.to_vec();
     sorted.sort_unstable();
@@ -132,5 +142,15 @@ mod tests {
             judge(GB * 6 / 10, &h, None, false, Sensitivity::Sensitive),
             Some(Reason::AboveOwnNormal)
         );
+    }
+    #[test]
+    fn rewriting_must_be_both_large_and_steady() {
+        const MB: u64 = 1_000_000;
+        assert!(is_rewriting(&[400 * MB; 6]));
+        assert!(!is_rewriting(&[400 * MB; 5]), "too few hours");
+        assert!(!is_rewriting(&[50 * MB; 24]), "too little");
+        let mut burst = [49 * MB; 24];
+        burst[0] = 30 * GB;
+        assert!(!is_rewriting(&burst), "one burst, such as an update");
     }
 }

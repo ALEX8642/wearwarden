@@ -75,8 +75,8 @@ pub fn show(top: &[(AppKey, u64)]) {
     form.scene(Bars(bars));
     form.add(
         "STATIC",
-        "Writing a lot is not a fault by itself. Windows counts network and device traffic here \
-         too, so this is not exact SSD wear.",
+        "Writing a lot is not a fault by itself. This is what programs wrote to files, which is not \
+         exactly what the SSD wrote.",
         0,
         0,
         EDGE,

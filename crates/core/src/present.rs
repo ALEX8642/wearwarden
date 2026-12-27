@@ -18,8 +18,19 @@ pub fn size(bytes: u64) -> String {
     format!("{} {unit}", text.strip_suffix(".0").unwrap_or(&text))
 }
 
+/// A size that may be too low says so.
+fn amount(alert: &Alert, bytes: u64) -> String {
+    let least = if alert.at_least { "at least " } else { "" };
+    format!("{least}{}", size(bytes))
+}
+
 pub fn alert_sentence(alert: &Alert) -> String {
-    let mut text = format!("{} wrote {} today", alert.app.program, size(alert.today));
+    let program = &alert.app.program;
+    if alert.reason.is_none() && alert.rewriting {
+        let rewritten = amount(alert, alert.rewritten);
+        return format!("{program} rewrote the same files over and over: {rewritten} in a day of use.");
+    }
+    let mut text = format!("{program} wrote {} today", amount(alert, alert.today));
     if let Some(typical) = alert.typical {
         text += &format!("; it normally writes about {} a day", size(typical));
     }
@@ -48,9 +59,9 @@ pub fn alert_text(alert: &Alert) -> AlertText {
     let mut body = Vec::new();
     // With no volume reason, the rewriting is the news and the total only context.
     let heading = if alert.reason.is_some() {
-        format!("{program} wrote {} today", size(alert.today))
+        format!("{program} wrote {} today", amount(alert, alert.today))
     } else {
-        body.push(format!("It wrote {} today.", size(alert.today)));
+        body.push(format!("It wrote {} today.", amount(alert, alert.today)));
         format!("{program} keeps rewriting the same files")
     };
     if let Some(typical) = alert.typical {
@@ -60,8 +71,11 @@ pub fn alert_text(alert: &Alert) -> AlertText {
         Some(publisher) => format!("Publisher: {publisher}"),
         None => "Not signed, so its publisher is unknown.".into(),
     });
-    if !alert.rewrites.is_empty() {
-        body.push("\nWritten over and over in the few minutes it was watched:".into());
+    if alert.hours > 0 && !alert.rewrites.is_empty() {
+        let rewritten = amount(alert, alert.rewritten);
+        body.push(format!(
+            "\nIn the last 24 hours this PC was on, it replaced {rewritten} it had already written:"
+        ));
     }
     for r in alert.rewrites.iter().take(LISTED) {
         let name = r.path.rsplit('\\').next().unwrap_or(&r.path);
@@ -102,8 +116,7 @@ pub fn should_fetch(enabled: bool, last_day: Option<u32>, today: u32) -> bool {
 /// The Status window: its heading, its text, and whether all is well.
 pub fn status_text(service: Option<&Status>, tray_errors: &[Entry]) -> (String, String, bool) {
     let what = |name: &str| match name {
-        "sampling" => "Counting what programs write".to_string(),
-        "trace" => "Finding which files are rewritten".to_string(),
+        "trace" => "Watching what programs write".to_string(),
         "pipe" => "Answering this app".to_string(),
         other => other.to_string(),
     };
@@ -274,12 +287,12 @@ mod tests {
         let (heading, text, well) = status_text(Some(&status), &[]);
         assert_eq!((heading.as_str(), well), ("Something is not working", false));
         assert!(text.contains("\u{2713}  Answering this app"), "{text}");
-        assert!(text.contains("Not working:  Finding which files"), "{text}");
+        assert!(text.contains("Not working:  Watching what programs"), "{text}");
         assert!(text.contains("trace (error 5), 3 times"));
         let (heading, _, well) = status_text(None, &[]);
         assert!(heading.contains("not answering") && !well);
     }
-    use crate::{engine::Alert, rewrite::Rewrite, rules::Reason, sample::AppKey};
+    use crate::{engine::Alert, rules::Reason, sample::AppKey, window::Rewrite};
 
     fn alert(rewrites: Vec<Rewrite>) -> Alert {
         Alert {
@@ -294,6 +307,10 @@ mod tests {
             rewrites,
             drive_total: None,
             day: 0,
+            rewritten: 0,
+            hours: 0,
+            rewriting: false,
+            at_least: false,
         }
     }
     fn rewrite() -> Rewrite {
@@ -318,6 +335,20 @@ mod tests {
         assert!(text.contains("rewrote a 40 MB file 750 times over"), "{text}");
         assert!(!text.contains("SSD"));
         assert_eq!(text.matches(". ").count(), 0);
+    }
+    #[test]
+    fn rewriting_alone_is_the_news_and_missed_writes_are_admitted() {
+        let mut a = alert(vec![rewrite()]);
+        (a.reason, a.rewriting, a.rewritten, a.hours) = (None, true, 2_400_000_000, 6);
+        assert_eq!(
+            alert_sentence(&a),
+            "a.exe rewrote the same files over and over: 2.4 GB in a day of use."
+        );
+        a.at_least = true;
+        assert!(alert_sentence(&a).contains("at least 2.4 GB"));
+        let text = alert_text(&a);
+        assert!(text.body.contains("wrote at least 31 GB today"), "{}", text.body);
+        assert!(text.body.contains("replaced at least 2.4 GB"), "{}", text.body);
     }
     #[test]
     fn the_alert_window_names_files_and_keeps_their_folders_apart() {

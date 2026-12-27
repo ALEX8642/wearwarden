@@ -8,8 +8,9 @@ use ferrisetw::{
 };
 use std::{
     collections::{HashMap, HashSet},
-    fs, mem,
+    fs,
     io::Write,
+    mem,
     sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -186,19 +187,18 @@ impl State {
 
 /// Name the files that were open before we started looking. Each object is asked about once.
 fn name_open_files(state: &Mutex<State>, asked: &mut HashSet<usize>) {
-    let (objects, pids): (HashSet<usize>, HashSet<u32>) = {
+    let objects: HashSet<usize> = {
         let s = state.lock().unwrap();
         s.unnamed
-            .iter()
-            .filter(|(o, _)| !asked.contains(*o))
-            .map(|(o, u)| (*o, u.0))
-            .unzip()
+            .keys()
+            .filter(|o| !asked.contains(*o))
+            .copied()
+            .collect()
     };
     if objects.is_empty() {
         return;
     }
-    let pids: Vec<u32> = pids.into_iter().collect();
-    let found = handles::names(&pids, &objects);
+    let found = handles::names(&objects);
     let mut s = state.lock().unwrap();
     for object in objects {
         asked.insert(object);
@@ -264,7 +264,9 @@ fn report(state: &Mutex<State>, started: Instant, log: &str) {
     let (memory, peak) = memory_mb();
     let s = state.lock().unwrap();
     let ran = started.elapsed().as_secs_f64();
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
     let mut out = format!(
         "== {now} ran {ran:.0}s cpu {:.1}s ({:.3}% of one core) memory {memory}MB peak {peak}MB \
          events {} lost {lost} buffers-lost {buffers} files {} forgotten {} unnamed {}\n",
@@ -283,13 +285,20 @@ fn report(state: &Mutex<State>, started: Instant, log: &str) {
         p.0 += f.written;
         if f.written > size.saturating_mul(RATIO) {
             p.1 += f.written - size;
-            p.2.push((f.written - size, format!("{path} size {size} written {} replaced {}", f.written, f.replaced)));
+            p.2.push((
+                f.written - size,
+                format!("{path} size {size} written {} replaced {}", f.written, f.replaced),
+            ));
         }
     }
     let mut programs: Vec<_> = programs.into_iter().collect();
     programs.sort_by_key(|(_, p)| std::cmp::Reverse((p.1, p.0)));
     for (name, (written, waste, mut files)) in programs.into_iter().take(12) {
-        out += &format!("  {name}: waste {}MB of {}MB written\n", waste >> 20, written >> 20);
+        out += &format!(
+            "  {name}: waste {}MB of {}MB written\n",
+            waste >> 20,
+            written >> 20
+        );
         files.sort_by_key(|f| std::cmp::Reverse(f.0));
         for (_, file) in files.into_iter().take(3) {
             out += &format!("      {file}\n");

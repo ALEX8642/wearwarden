@@ -55,8 +55,8 @@ If not, Windows warns about an unknown publisher; the README says so.
   a release built by the release workflow, two-factor login, and the application. Windows would show
   SignPath Foundation as the publisher.
 
-- Watch every write (cheaply), and judge waste rather than volume; the README's "What it misses
-  today" is the reason.
+- Watch every write and judge rewriting by itself (built; being tested on real PCs). Design:
+  `docs/superpowers/specs/2026-12-27-watch-every-write-design.md`.
 
 ## Known issues
 - The pipe has no read timeout.

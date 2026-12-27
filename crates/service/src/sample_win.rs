@@ -1,47 +1,36 @@
+//! Which program a process is.
 use crate::util::{from_wide, Handle};
-use std::{
-    mem,
-    path::{Path, PathBuf},
-};
-use wearwarden_core::sample::{AppKey, ProcSample};
-use windows_sys::Win32::{
-    Foundation::FILETIME,
-    System::{Diagnostics::ToolHelp::*, Threading::*},
-};
+use std::mem;
+use windows_sys::Win32::{Foundation::FILETIME, System::Threading::*};
 
-/// Every process we may look at, with what it has written so far. The write total counts all
-/// I/O the process did, not only to disk.
-pub fn sample(publisher: &mut dyn FnMut(&Path) -> Option<String>) -> Vec<(ProcSample, PathBuf)> {
-    pids().into_iter().filter_map(|pid| one(pid, publisher)).collect()
+/// A process as it was when first seen writing. Windows reuses ids, so `started` tells it apart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Process {
+    pub started: u64,
+    pub image: String,
 }
 
-fn pids() -> Vec<u32> {
-    let mut pids = Vec::new();
-    unsafe {
-        let Some(snapshot) = Handle::new(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)) else {
-            return pids;
-        };
-        let mut entry: PROCESSENTRY32W = mem::zeroed();
-        entry.dwSize = mem::size_of::<PROCESSENTRY32W>() as u32;
-        let mut more = Process32FirstW(snapshot.0, &mut entry);
-        while more != 0 {
-            pids.push(entry.th32ProcessID);
-            more = Process32NextW(snapshot.0, &mut entry);
-        }
+/// `None` for Windows' own "System" process, and for one that has already ended.
+pub fn process(pid: u32) -> Option<Process> {
+    let handle = Handle::new(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) })?;
+    let mut image = [0u16; 1024];
+    let mut length = image.len() as u32;
+    let named =
+        unsafe { QueryFullProcessImageNameW(handle.0, PROCESS_NAME_WIN32, image.as_mut_ptr(), &mut length) };
+    if named == 0 {
+        return None;
     }
-    pids
+    Some(Process {
+        started: started(&handle)?,
+        image: from_wide(&image[..length as usize]),
+    })
 }
 
-/// Those of `wanted` (id, when it started) that are still the same process. While the handles are
-/// held, Windows cannot give their ids to another.
-pub fn hold(wanted: &[(u32, u64)]) -> (Vec<Handle>, Vec<u32>) {
-    wanted
-        .iter()
-        .filter_map(|&(pid, then)| {
-            let process = Handle::new(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) })?;
-            (started(&process)? == then).then_some((process, pid))
-        })
-        .unzip()
+/// Whether `pid` is still the process that started then.
+pub fn is_still(pid: u32, then: u64) -> bool {
+    Handle::new(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) })
+        .and_then(|handle| started(&handle))
+        == Some(then)
 }
 
 fn started(process: &Handle) -> Option<u64> {
@@ -53,55 +42,20 @@ fn started(process: &Handle) -> Option<u64> {
     }
 }
 
-fn one(pid: u32, publisher: &mut dyn FnMut(&Path) -> Option<String>) -> Option<(ProcSample, PathBuf)> {
-    unsafe {
-        let process = Handle::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid))?;
-        let started = started(&process)?;
-        let mut io: IO_COUNTERS = mem::zeroed();
-        let mut image = [0u16; 1024];
-        let mut length = image.len() as u32;
-        if GetProcessIoCounters(process.0, &mut io) == 0
-            || QueryFullProcessImageNameW(process.0, PROCESS_NAME_WIN32, image.as_mut_ptr(), &mut length) == 0
-        {
-            return None;
-        }
-        let path = PathBuf::from(from_wide(&image[..length as usize]));
-        let program = path.file_name()?.to_string_lossy().to_lowercase();
-        let sample = ProcSample {
-            pid,
-            started,
-            app: AppKey {
-                publisher: publisher(&path),
-                program,
-            },
-            written: io.WriteTransferCount,
-        };
-        Some((sample, path))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn a_reused_process_id_is_not_held() {
+    fn this_process_is_known_and_a_reused_id_is_not() {
         let me = std::process::id();
-        let all = sample(&mut |_| None);
-        let then = all.iter().find(|(s, _)| s.pid == me).unwrap().0.started;
-        assert_eq!(hold(&[(me, then), (me, then + 1)]).1, [me]);
-    }
-
-    #[test]
-    fn this_process_is_listed_with_its_writes() {
-        std::fs::write(std::env::temp_dir().join("ww-sample.bin"), vec![0u8; 1_000_000]).unwrap();
-        let me = std::process::id();
-        let all = sample(&mut |_| None);
-        let (mine, path) = all.iter().find(|(s, _)| s.pid == me).unwrap();
-        assert!(mine.written >= 1_000_000 && mine.started > 0);
+        let found = process(me).unwrap();
         assert_eq!(
-            mine.app.program,
-            path.file_name().unwrap().to_string_lossy().to_lowercase()
+            found.image.to_lowercase(),
+            std::env::current_exe().unwrap().to_string_lossy().to_lowercase()
         );
+        assert!(is_still(me, found.started));
+        assert!(!is_still(me, found.started + 1));
+        assert_eq!(process(4), None);
     }
 }

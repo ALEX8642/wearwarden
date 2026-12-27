@@ -4,7 +4,9 @@ WearWarden has no accounts, ads or usage tracking. What it learns about your PC 
 
 ## Kept on your PC
 
-- How much each program wrote each day, for 90 days, and alerts you have not answered, with the paths of the files they name. Only administrators can read it.
+- How much each program wrote each day, for 90 days, and how much it rewrote in each of the last 24 hours the PC was on.
+- Alerts you have not answered, with the paths of the files they name. When you call an alert expected, the paths of its files, without the numbers in them.
+- Only administrators can read these.
 - Your settings and copies of any error reports, in %APPDATA%\WearWarden.
 
 Uninstalling asks whether to delete the history. Delete %APPDATA%\WearWarden yourself if you want that gone too.
