@@ -305,7 +305,9 @@ fn engine_loop(
             Message::Request(request, reply) => {
                 let _ = reply.send(engine.handle(request, today()));
             }
-            Message::Save => engine.save(),
+            Message::Save => {
+                engine.save();
+            }
             Message::Stop => break,
         }
         if let Some(code) = engine.take_fault() {

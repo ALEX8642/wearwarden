@@ -283,7 +283,8 @@ impl Engine {
         alerts
     }
 
-    pub fn save(&mut self) {
+    /// Whether everything was saved.
+    pub fn save(&mut self) -> bool {
         let (day, unsaved, first_run_done) = (self.day, &self.unsaved, self.first_run_done);
         let alerts = serde_json::to_string(&self.alerts).unwrap_or_default();
         let saved = self.store.atomically(|store| {
@@ -299,10 +300,11 @@ impl Engine {
         // Anything that fails to save stays in memory for next time.
         if saved.is_err() {
             self.fault.set(Some(Code::Save));
-            return;
+            return false;
         }
         self.unsaved.clear();
         self.saves += 1;
+        true
     }
 
     pub fn handle(&mut self, request: Request, day: u32) -> Response {
@@ -355,9 +357,12 @@ impl Engine {
         };
         match act(&self.store, &self.alerts[at]) {
             Ok(()) => {
-                self.alerts.remove(at);
-                self.save();
-                Response::Ok
+                let alert = self.alerts.remove(at);
+                if self.save() {
+                    return Response::Ok;
+                }
+                self.alerts.insert(at, alert);
+                Response::Error("could not be saved".into())
             }
             Err(e) => Response::Error(e.to_string()),
         }
@@ -550,6 +555,20 @@ mod tests {
             .unwrap();
         let id = alerts(&mut e)[0].id;
         assert!(matches!(e.handle(Request::Expected(id), 10), Response::Error(_)));
+        assert_eq!(alerts(&mut e).len(), 1);
+    }
+    #[test]
+    fn a_dismissal_that_cannot_be_saved_is_not_done() {
+        let disk = Restartable::new("undismissed");
+        let mut e = disk.start();
+        spike(&mut e, 60 * GB);
+        e.inspected(&job(10), vec![]);
+        rusqlite::Connection::open(&disk.0)
+            .unwrap()
+            .execute_batch("DROP TABLE kept")
+            .unwrap();
+        let id = alerts(&mut e)[0].id;
+        assert!(matches!(e.handle(Request::Dismiss(id), 10), Response::Error(_)));
         assert_eq!(alerts(&mut e).len(), 1);
     }
     #[test]
