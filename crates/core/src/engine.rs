@@ -715,6 +715,22 @@ mod tests {
         assert_eq!(alerts(&mut e)[0].rewrites[0].path, other);
     }
     #[test]
+    fn no_alert_without_files_when_a_snooze_ends_right_after_a_restart() {
+        let disk = Restartable::new("snoozed");
+        let mut e = disk.start();
+        rewrite(&mut e, 10, FILE);
+        answer(&mut e, Request::Snooze, 10);
+        for hour in 400..408 {
+            rewrite_in(&mut e, hour, FILE, 400 * MB);
+        }
+        e.save();
+        drop(e);
+        let mut e = disk.start();
+        assert_eq!(tick(&mut e, 17, 407, vec![wrote("a.exe", MB)]), 0);
+        let more = rewrote(407, FILE, MB);
+        assert_eq!(tick(&mut e, 17, 407, vec![more]), 1);
+    }
+    #[test]
     fn a_volume_alert_keeps_what_a_waiting_one_said_about_files() {
         let disk = Restartable::new("takeover");
         let mut e = disk.start();
@@ -754,9 +770,14 @@ mod tests {
     fn expected_said_after_midnight_is_about_the_day_of_the_alert() {
         let mut e = engine();
         spike(&mut e, 10, 60 * GB);
+        spike(&mut e, 10, 20 * GB);
         spike(&mut e, 11, GB);
         answer(&mut e, Request::Expected, 11);
-        assert_eq!(spike(&mut e, 12, 170 * GB), 0);
+        assert_eq!(
+            spike(&mut e, 12, 230 * GB),
+            0,
+            "three times all 80 GB of that day"
+        );
     }
     #[test]
     fn a_volume_alert_names_only_files_rewritten_a_lot() {

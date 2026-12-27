@@ -329,6 +329,17 @@ mod tests {
         assert_eq!(drained[0].rewritten[0].path, r"C:\a.json");
     }
     #[test]
+    fn replacing_a_file_does_not_count_it_twice() {
+        let (mut m, a) = (Meter::default(), program("a"));
+        let mut sum = 0;
+        for _ in 0..60 {
+            again(&mut m, &a, r"C:\new.tmp", 1, 1);
+            m.rename(r"C:\new.tmp", r"C:\a.json");
+            sum += total(&m.drain(0), "a").1;
+        }
+        assert_eq!(sum, 60 * MB);
+    }
+    #[test]
     fn a_rename_brings_along_the_size_of_both() {
         let (mut m, a) = (Meter::default(), program("a"));
         m.write(&a, r"C:\long", 100 * MB, Some(100 * MB), 1);
