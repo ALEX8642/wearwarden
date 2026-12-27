@@ -320,8 +320,11 @@ impl Engine {
     fn push_alert(&mut self, mut new: Alert) {
         if let Some(at) = self.alerts.iter().position(|a| a.app == new.app) {
             let old = self.alerts.remove(at);
+            // Whichever figures are taken over may be too low.
+            let mut taken = false;
             if new.reason.is_none() && old.reason.is_some() {
                 new.reason = old.reason;
+                taken = true;
                 if old.day != new.day {
                     (new.day, new.today, new.typical) = (old.day, old.today, old.typical);
                 }
@@ -330,6 +333,9 @@ impl Engine {
                 new.rewriting = true;
                 new.rewrites = old.rewrites;
                 (new.rewritten, new.hours) = (old.rewritten, old.hours);
+                taken = true;
+            }
+            if taken {
                 new.at_least |= old.at_least;
             }
         }
@@ -764,6 +770,17 @@ mod tests {
         let a = &alerts(&mut e)[0];
         assert_eq!((a.day, a.today, a.rewriting), (10, 60 * GB, true));
         assert_eq!(a.reason, Some(Reason::DailyCap));
+    }
+    #[test]
+    fn a_figure_taken_over_is_still_a_minimum() {
+        let mut e = engine();
+        e.lost_events(240);
+        spike(&mut e, 10, 60 * GB);
+        for hour in 264..294 {
+            rewrite_in(&mut e, hour, FILE, 400 * MB);
+        }
+        let a = &alerts(&mut e)[0];
+        assert_eq!((a.today, a.rewriting, a.at_least), (60 * GB, true, true));
     }
     #[test]
     fn snoozed_days_do_not_become_normal() {

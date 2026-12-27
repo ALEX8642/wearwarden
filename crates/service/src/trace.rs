@@ -12,7 +12,7 @@ use ferrisetw::{
     EventRecord,
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     mem,
     sync::{
         mpsc::{Receiver, RecvTimeoutError},
@@ -91,7 +91,8 @@ struct Open {
 /// Writes to a file that is not named yet.
 struct Unnamed {
     program: Program,
-    bytes: u64,
+    /// Bytes by hour.
+    hours: BTreeMap<u32, u64>,
     end: u64,
     tries: u32,
     /// Looks to skip before trying again.
@@ -132,12 +133,13 @@ pub fn hour() -> u32 {
 impl State {
     /// `None` for part of a path, which says nothing without the folder it is in.
     fn place(&self, path: &str) -> Option<Place> {
-        if path.len() > LONGEST_PATH {
-            return Some(Place::Nameless);
-        }
         let path = dos_path(path, &self.drives);
         if path.as_bytes().get(1..3) == Some(b":\\") {
-            return Some(Place::File(path));
+            return Some(if path.len() > LONGEST_PATH {
+                Place::Nameless
+            } else {
+                Place::File(path)
+            });
         }
         path.starts_with('\\').then_some(Place::Elsewhere)
     }
@@ -256,12 +258,12 @@ impl State {
                 }
                 let u = self.unnamed.entry(object).or_insert(Unnamed {
                     program,
-                    bytes: 0,
+                    hours: BTreeMap::new(),
                     end: 0,
                     tries: 0,
                     wait: 0,
                 });
-                u.bytes = u.bytes.saturating_add(bytes);
+                *u.hours.entry(self.hour).or_default() += bytes;
                 u.end = u.end.max(end.unwrap_or(u.end.saturating_add(bytes)));
             }
         }
@@ -288,13 +290,14 @@ impl State {
                 let place = self.place(&name).unwrap_or(Place::Elsewhere);
                 // Without it here, the object is another file by now.
                 if let Some(u) = self.unnamed.remove(&object) {
-                    match &place {
-                        Place::File(path) => {
-                            self.meter
-                                .write(&u.program, path, u.bytes, Some(u.end), self.hour);
+                    for (hour, bytes) in u.hours {
+                        match &place {
+                            Place::File(path) => {
+                                self.meter.write(&u.program, path, bytes, Some(u.end), hour);
+                            }
+                            Place::Nameless => self.meter.wrote(&u.program, bytes),
+                            Place::Elsewhere => {}
                         }
-                        Place::Nameless => self.meter.wrote(&u.program, u.bytes),
-                        Place::Elsewhere => {}
                     }
                     self.names.insert(object, Open { place, by: SYSTEM });
                 }
@@ -506,8 +509,8 @@ impl Watch {
             };
             handled = trace.events_handled();
             if silent >= TOO_MANY_LOOKS {
+                // Dead, or nothing is going on: starting again does no harm either way.
                 recorder::debug("trace went silent", 1);
-                self.state().lost = true;
                 let _ = trace.stop();
                 return Ok(true);
             }
@@ -720,6 +723,8 @@ mod tests {
         let long = format!(r"\Device\HarddiskVolume3\{}", "x".repeat(LONGEST_PATH));
         assert!(matches!(s.place(r"\Device\HarddiskVolume3\x"), Some(Place::File(p)) if p == r"C:\x"));
         assert!(matches!(s.place(&long), Some(Place::Nameless)));
+        let far = long.replace("HarddiskVolume3", "Mup");
+        assert!(matches!(s.place(&far), Some(Place::Elsewhere)));
         assert!(matches!(s.place(r"\Device\Mup\server\x"), Some(Place::Elsewhere)));
         assert!(s.place("part.txt").is_none());
     }
@@ -728,7 +733,7 @@ mod tests {
         let mut s = State::default();
         let unnamed = |bytes| Unnamed {
             program: "a".into(),
-            bytes,
+            hours: BTreeMap::from([(1, bytes)]),
             end: 0,
             tries: 0,
             wait: 0,
@@ -755,5 +760,30 @@ mod tests {
         assert_eq!(asked, TRIES);
         assert!(s.unnamed.is_empty() && matches!(s.names[&1].place, Place::Elsewhere));
         assert!(s.meter.drain(0).is_empty());
+    }
+    #[test]
+    fn writes_before_a_name_was_found_keep_their_hour() {
+        let mut s = State {
+            hour: 9,
+            ..State::default()
+        };
+        let hours = BTreeMap::from([(7, 30_000_000), (8, 20_000_000)]);
+        s.unnamed.insert(
+            1,
+            Unnamed {
+                program: "a".into(),
+                hours,
+                end: 1_000_000,
+                tries: 0,
+                wait: 0,
+            },
+        );
+        s.learn(Found {
+            asked: HashSet::from([1]),
+            names: Some(HashMap::from([(1, r"C:\x.db".into())])),
+        });
+        let drained = s.meter.drain(0);
+        let found: Vec<_> = drained[0].rewritten.iter().map(|r| (r.hour, r.bytes)).collect();
+        assert_eq!(found, [(7, 30_000_000), (8, 20_000_000)]);
     }
 }
