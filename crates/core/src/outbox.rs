@@ -78,6 +78,10 @@ impl Outbox {
             {
                 continue;
             }
+            // Adding more would push out one already counted as sent. It is due again next time.
+            if self.pending().len() >= WAITING {
+                break;
+            }
             let body = serde_json::to_vec(&report::auto(version, windows_build, fault.clone()));
             if body.is_ok_and(|body| self.add(&body, now).is_ok()) {
                 sent.retain(|(k, _)| *k != key);
@@ -173,5 +177,21 @@ mod tests {
         // A week on, an error that has not happened again is old news.
         assert_eq!(out.queue_auto("0.1.0", 1, &at(90), 100 + week), 0);
         assert_eq!(out.queue_auto("0.1.0", 1, &at(150), 100 + week), 1);
+    }
+    #[test]
+    fn faults_that_do_not_fit_are_reported_later() {
+        let out = outbox("many");
+        let faults: Vec<_> = (0..25)
+            .map(|n| {
+                let mut f = fault(Code::Trace);
+                f.location = format!("crates/a.rs:{n}");
+                (90, f)
+            })
+            .collect();
+        assert_eq!(out.queue_auto("0.1.0", 1, &faults, 100), 20);
+        for path in out.pending() {
+            out.sent(&path);
+        }
+        assert_eq!(out.queue_auto("0.1.0", 1, &faults, 200), 5);
     }
 }

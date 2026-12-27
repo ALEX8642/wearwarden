@@ -78,10 +78,40 @@ begin
   if Run('{sys}\net.exe', 'stop WearWarden') then Sleep(1000);
 end;
 
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+{ Windows does not let a running program's file be opened for writing. }
+function ServiceFileFree: Boolean;
+var Exe: String; F: TFileStream;
+begin
+  Exe := ExpandConstant('{app}\wearwarden-service.exe');
+  Result := True;
+  if not FileExists(Exe) then exit;
+  try
+    F := TFileStream.Create(Exe, fmOpenReadWrite or fmShareDenyNone);
+    F.Free;
+  except
+    Result := False;
+  end;
+end;
+
+function ServiceStopped: Boolean;
+var Tries: Integer;
 begin
   StopService;
+  Result := ServiceFileFree;
+  for Tries := 1 to 20 do
+  begin
+    if Result then exit;
+    Sleep(500);
+    Result := ServiceFileFree;
+  end;
+  Log('the service is still running');
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
   Result := '';
+  if not ServiceStopped then
+    Result := 'The WearWarden service could not be stopped. Restart Windows, then run this again.';
 end;
 
 procedure CurStepChanged(Step: TSetupStep);
@@ -105,7 +135,12 @@ end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 begin
-  if Step = usUninstall then StopService;
+  if (Step = usUninstall) and not ServiceStopped then
+  begin
+    SuppressibleMsgBox('The WearWarden service could not be stopped, so nothing was removed. Restart Windows, then try again.',
+      mbCriticalError, MB_OK, IDOK);
+    Abort;
+  end;
   if (Step = usPostUninstall) and not UninstallSilent then
     if MsgBox('Also delete WearWarden''s recorded history?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
       DelTree(ExpandConstant('{commonappdata}\WearWarden'), True, True, True);

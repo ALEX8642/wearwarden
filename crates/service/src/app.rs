@@ -192,10 +192,16 @@ fn engine_loop(
         recorder::supervise("trace", || {
             for job in &queue {
                 recorder::debug("trace of processes", job.pids.len() as u64);
-                let events = trace::inspect(&job.pids, limit).unwrap_or_else(|_| {
-                    recorder::fault(Code::Trace, None);
+                // It may have waited behind other traces.
+                let (_held, pids) = sample_win::hold(&job.pids);
+                let events = if pids.is_empty() {
                     Vec::new()
-                });
+                } else {
+                    trace::inspect(&pids, limit).unwrap_or_else(|_| {
+                        recorder::fault(Code::Trace, None);
+                        Vec::new()
+                    })
+                };
                 recorder::debug("trace events", events.len() as u64);
                 if results.send(Message::Inspected(job, events)).is_err() {
                     break;

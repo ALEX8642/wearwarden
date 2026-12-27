@@ -96,11 +96,13 @@ fn create_locked(dir: &Path) -> io::Result<()> {
 /// running this: that may be an admin who typed a password for them.
 fn signed_in_user() -> Option<String> {
     let console = unsafe { WTSGetActiveConsoleSessionId() };
-    session_user(console).or_else(|| sessions().into_iter().find_map(session_user))
+    session_user(console)
+        .or_else(|| sessions(WTSActive).into_iter().find_map(session_user))
+        .or_else(|| sessions(WTSDisconnected).into_iter().find_map(session_user))
 }
 
-/// Sessions someone is using, such as over Remote Desktop.
-fn sessions() -> Vec<u32> {
+/// Sessions in use, such as over Remote Desktop, or left signed in.
+fn sessions(state: WTS_CONNECTSTATE_CLASS) -> Vec<u32> {
     unsafe {
         let (mut list, mut count) = (ptr::null_mut(), 0);
         if WTSEnumerateSessionsW(WTS_CURRENT_SERVER_HANDLE, 0, 1, &mut list, &mut count) == 0 {
@@ -108,7 +110,7 @@ fn sessions() -> Vec<u32> {
         }
         let used = slice::from_raw_parts(list, count as usize)
             .iter()
-            .filter(|s| s.State == WTSActive)
+            .filter(|s| s.State == state)
             .map(|s| s.SessionId)
             .collect();
         WTSFreeMemory(list.cast());

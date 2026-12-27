@@ -191,14 +191,24 @@ pub fn alert(alert: &Alert, ask: impl Fn(Request) -> Option<Response>, exclude: 
     }
     .show();
     match choice {
-        EXPECTED => drop(ask(Request::Expected(alert.id))),
-        SNOOZE => drop(ask(Request::Snooze(alert.id))),
+        EXPECTED => answer(Request::Expected(alert.id), ask),
+        SNOOZE => answer(Request::Snooze(alert.id), ask),
         SHARE => share(alert.id, ask),
         EXCLUDE => {
             exclude();
-            drop(ask(Request::Snooze(alert.id)));
+            answer(Request::Dismiss(alert.id), ask);
         }
         _ => {}
+    }
+}
+
+fn answer(request: Request, ask: impl Fn(Request) -> Option<Response>) {
+    if ask(request) != Some(Response::Ok) {
+        info(
+            "Your answer could not be saved",
+            "Please try again later from the tray menu. The disk may be full, or the WearWarden \
+             service may not be running.",
+        );
     }
 }
 

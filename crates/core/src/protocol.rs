@@ -10,6 +10,8 @@ pub enum Request {
     GetAlerts,
     Expected(u64),
     Snooze(u64),
+    /// Close an alert without silencing its program.
+    Dismiss(u64),
     ShareText(u64),
     DeleteHistory,
     SetIndex(String),
