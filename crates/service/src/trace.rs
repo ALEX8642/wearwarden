@@ -46,6 +46,8 @@ const PROCESS_KEYWORD: u64 = 0x10;
 const START: u16 = 1;
 const STOP: u16 = 2;
 
+/// Windows' own "System" process.
+const SYSTEM: u32 = 4;
 const LOOK_EVERY: Duration = Duration::from_secs(15);
 /// Looks without a single event before the trace is taken to be dead, or a lookup to be stuck.
 const TOO_MANY_LOOKS: u32 = 20;
@@ -76,6 +78,12 @@ enum Place {
     Elsewhere,
 }
 
+struct Open {
+    place: Place,
+    /// The process that opened it, or `SYSTEM` if that was not seen.
+    by: u32,
+}
+
 /// Writes to a file that is not named yet.
 struct Unnamed {
     program: Program,
@@ -91,7 +99,7 @@ struct State {
     /// Counts sessions: events of an earlier one can still arrive late.
     session: u32,
     /// Open files by kernel object.
-    names: HashMap<usize, Place>,
+    names: HashMap<usize, Open>,
     unnamed: HashMap<usize, Unnamed>,
     /// Who a process id is, or `None` if it cannot be told.
     programs: HashMap<u32, Option<Program>>,
@@ -148,7 +156,8 @@ impl State {
                         self.names.clear();
                     }
                     if let Some(place) = self.place(&name) {
-                        self.names.insert(object, place);
+                        let by = record.process_id();
+                        self.names.insert(object, Open { place, by });
                     }
                 }
             }
@@ -157,10 +166,14 @@ impl State {
             RENAME => {
                 if let Ok(to) = p.try_parse::<String>("FilePath") {
                     let to = self.place(&to).unwrap_or(Place::Nameless);
-                    if let (Some(Place::File(from)), Place::File(to)) = (self.names.get(&object), &to) {
+                    let open = self.names.entry(object).or_insert(Open {
+                        place: Place::Nameless,
+                        by: SYSTEM,
+                    });
+                    if let (Place::File(from), Place::File(to)) = (&open.place, &to) {
                         self.meter.rename(from, to);
                     }
-                    self.names.insert(object, to);
+                    open.place = to;
                 }
             }
             _ => {}
@@ -205,6 +218,13 @@ impl State {
         if !self.filter.accept(object, offset, size, flags) {
             return;
         }
+        let open = self.names.get(&object);
+        // Windows does the writing itself when a program has it copy a file.
+        let pid = if pid == SYSTEM {
+            open.map_or(pid, |o| o.by)
+        } else {
+            pid
+        };
         let program = self
             .programs
             .entry(pid)
@@ -217,7 +237,7 @@ impl State {
         let end = i64::try_from(offset)
             .is_ok()
             .then(|| offset.saturating_add(bytes));
-        match self.names.get(&object) {
+        match open.map(|o| &o.place) {
             Some(Place::File(path)) => self.meter.write(&program, path, bytes, end, self.hour),
             Some(Place::Nameless) => self.meter.wrote(&program, bytes),
             Some(Place::Elsewhere) => {}
@@ -269,7 +289,7 @@ impl State {
                         Place::Nameless => self.meter.wrote(&u.program, u.bytes),
                         Place::Elsewhere => {}
                     }
-                    self.names.insert(object, place);
+                    self.names.insert(object, Open { place, by: SYSTEM });
                 }
             } else if let Some(u) = self.unnamed.get_mut(&object) {
                 u.tries += 1;
@@ -284,7 +304,11 @@ impl State {
     fn give_up(&mut self, object: usize) {
         if self.unnamed.contains_key(&object) {
             self.closed(object);
-            self.names.insert(object, Place::Nameless);
+            let open = Open {
+                place: Place::Nameless,
+                by: SYSTEM,
+            };
+            self.names.insert(object, open);
         }
     }
 
@@ -600,6 +624,7 @@ mod tests {
             fs::rename(file("index.tmp"), file("index.json")).unwrap();
             fs::write(file("replaced.tmp"), &chunk).unwrap();
             replace(&file("replaced.json"), &file("replaced.tmp"));
+            fs::copy(file("index.json"), file("copied.json")).unwrap();
             held.rewind().unwrap();
             held.write_all(&chunk).unwrap();
             held.flush().unwrap();
@@ -652,14 +677,14 @@ mod tests {
             .iter()
             .find(|d| d.program.to_lowercase() == me)
             .unwrap_or_else(|| panic!("{drained:#?}"));
-        assert!(mine.written >= CHUNK * TIMES * 5, "{}", mine.written);
+        assert!(mine.written >= CHUNK * TIMES * 6, "{}", mine.written);
         let started = started.flatten().map(|p| p.to_lowercase());
         assert_eq!(started.as_deref(), Some(r"c:\windows\system32\ping.exe"));
         let short = drained
             .iter()
             .find(|d| d.program.to_lowercase().ends_with(r"\powershell.exe"));
         assert!(short.is_some_and(|d| d.written >= 5_000_000), "{drained:#?}");
-        for name in ["index.json", "replaced.json", "held.db"] {
+        for name in ["index.json", "replaced.json", "copied.json", "held.db"] {
             let found: Vec<_> = mine
                 .rewritten
                 .iter()
@@ -718,7 +743,7 @@ mod tests {
             }
         }
         assert_eq!(asked, TRIES);
-        assert!(s.unnamed.is_empty() && matches!(s.names[&1], Place::Nameless));
+        assert!(s.unnamed.is_empty() && matches!(s.names[&1].place, Place::Nameless));
         assert_eq!(s.meter.drain(0)[0].written, 5_000_000);
     }
 }
