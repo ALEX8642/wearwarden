@@ -71,8 +71,8 @@ try {
   $user = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid" -ErrorAction Stop).ProfileImagePath
 } catch { }
 Copy-Item -Recurse "$user\AppData\Roaming\WearWarden" "$dir\tray" -ErrorAction SilentlyContinue -ErrorVariable e2
-foreach ($log in @("$HOME\ww-churn.log", "$user\ww-churn.log") | Select-Object -Unique) {
-  Copy-Item $log $dir -ErrorAction SilentlyContinue
+foreach ($from in @($HOME, $user) | Select-Object -Unique) {
+  Copy-Item "$from\ww-churn.log" (Join-Path $dir "ww-churn-$(Split-Path $from -Leaf).log") -ErrorAction SilentlyContinue
 }
 "history copied while idle: $copied", "$e1 $e2" | Set-Content -Encoding UTF8 "$dir\copy-errors.txt"
 
