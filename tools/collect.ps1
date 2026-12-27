@@ -59,7 +59,7 @@ foreach ($try in 1..10) {
   $busy = Test-Path "$db-journal"
   Copy-Item -Recurse -Force $data "$dir\service" -ErrorAction SilentlyContinue -ErrorVariable e1
   $after = (Get-Item $db -ErrorAction SilentlyContinue).LastWriteTimeUtc
-  if (-not $busy -and -not (Test-Path "$db-journal") -and $before -eq $after) { $copied = $true; break }
+  if ($before -and (Test-Path "$dir\service\history.db") -and -not $busy -and -not (Test-Path "$db-journal") -and $before -eq $after) { $copied = $true; break }
   Remove-Item -Recurse -Force "$dir\service" -ErrorAction SilentlyContinue
   Start-Sleep 2
 }

@@ -98,7 +98,18 @@ fn signed_in_user() -> Option<String> {
     let console = unsafe { WTSGetActiveConsoleSessionId() };
     session_user(console)
         .or_else(|| sessions(WTSActive).into_iter().find_map(session_user))
-        .or_else(|| sessions(WTSDisconnected).into_iter().find_map(session_user))
+        .or_else(only_one_left_signed_in)
+}
+
+/// With several people signed in and none of them there, there is no telling whose this is.
+fn only_one_left_signed_in() -> Option<String> {
+    let mut users: Vec<String> = sessions(WTSDisconnected)
+        .into_iter()
+        .filter_map(session_user)
+        .collect();
+    users.sort();
+    users.dedup();
+    users.pop().filter(|_| users.is_empty())
 }
 
 /// Sessions in use, such as over Remote Desktop, or left signed in.

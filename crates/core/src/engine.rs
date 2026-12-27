@@ -285,6 +285,11 @@ impl Engine {
 
     /// Whether everything was saved.
     pub fn save(&mut self) -> bool {
+        self.save_with(|_| Ok(()))
+    }
+
+    /// Save together with one more change: both happen or neither does.
+    fn save_with(&mut self, also: impl FnOnce(&Store) -> rusqlite::Result<()>) -> bool {
         let (day, unsaved, first_run_done) = (self.day, &self.unsaved, self.first_run_done);
         let alerts = serde_json::to_string(&self.alerts).unwrap_or_default();
         let saved = self.store.atomically(|store| {
@@ -295,7 +300,8 @@ impl Engine {
             if first_run_done {
                 store.set_flag(FIRST_RUN_DONE)?;
             }
-            store.keep(ALERTS, &alerts)
+            store.keep(ALERTS, &alerts)?;
+            also(store)
         });
         // Anything that fails to save stays in memory for next time.
         if saved.is_err() {
@@ -355,17 +361,12 @@ impl Engine {
         let Some(at) = self.alerts.iter().position(|a| a.id == id) else {
             return Response::Error("no such alert".into());
         };
-        match act(&self.store, &self.alerts[at]) {
-            Ok(()) => {
-                let alert = self.alerts.remove(at);
-                if self.save() {
-                    return Response::Ok;
-                }
-                self.alerts.insert(at, alert);
-                Response::Error("could not be saved".into())
-            }
-            Err(e) => Response::Error(e.to_string()),
+        let alert = self.alerts.remove(at);
+        if self.save_with(|store| act(store, &alert)) {
+            return Response::Ok;
         }
+        self.alerts.insert(at, alert);
+        Response::Error("could not be saved".into())
     }
 
     fn total(&self, app: &AppKey, day: u32) -> u64 {
@@ -569,7 +570,10 @@ mod tests {
             .unwrap();
         let id = alerts(&mut e)[0].id;
         assert!(matches!(e.handle(Request::Dismiss(id), 10), Response::Error(_)));
+        assert!(matches!(e.handle(Request::Snooze(id), 10), Response::Error(_)));
         assert_eq!(alerts(&mut e).len(), 1);
+        let muted = e.store.is_muted(&app("a.exe"), 11, 60 * GB, false).unwrap();
+        assert!(!muted, "nothing is half done");
     }
     #[test]
     fn sharing_after_midnight_counts_the_alert_day_once() {
