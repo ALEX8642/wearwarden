@@ -550,7 +550,7 @@ mod tests {
         fs,
         io::{Seek, Write},
         path::Path,
-        process::Command,
+        process::{Command, Stdio},
         ptr,
         sync::mpsc,
         thread,
@@ -612,13 +612,23 @@ mod tests {
             later.write_all(&chunk).unwrap();
             thread::sleep(Duration::from_millis(300));
         }
-        // Gone long before anyone could ask who it was.
-        let copied = Command::new("cmd")
-            .args(["/d", "/c", "copy /b replaced.json copy.json"])
-            .current_dir(&dir)
-            .output()
+        // Known from the moment it starts, though it never writes.
+        let mut idle = Command::new("ping")
+            .args(["-n", "5", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .spawn()
             .unwrap();
-        assert!(copied.status.success());
+        thread::sleep(Duration::from_secs(3));
+        let started = watch.state().programs.get(&idle.id()).cloned();
+        idle.wait().unwrap();
+        // Gone before anyone could ask who it was.
+        let script = "[IO.File]::WriteAllBytes('short.bin', (New-Object byte[] 5000000))";
+        let short = Command::new("powershell")
+            .args(["-NoProfile", "-Command", script])
+            .current_dir(&dir)
+            .status()
+            .unwrap();
+        assert!(short.success());
         thread::sleep(LOOK_EVERY * 3);
         let (drained, lost) = watch.drain(0);
         let open = watch.state().names.len();
@@ -643,10 +653,12 @@ mod tests {
             .find(|d| d.program.to_lowercase() == me)
             .unwrap_or_else(|| panic!("{drained:#?}"));
         assert!(mine.written >= CHUNK * TIMES * 5, "{}", mine.written);
-        let copy = drained
+        let started = started.flatten().map(|p| p.to_lowercase());
+        assert_eq!(started.as_deref(), Some(r"c:\windows\system32\ping.exe"));
+        let short = drained
             .iter()
-            .find(|d| d.program.to_lowercase().ends_with(r"\cmd.exe"));
-        assert!(copy.is_some_and(|d| d.written >= CHUNK), "{drained:#?}");
+            .find(|d| d.program.to_lowercase().ends_with(r"\powershell.exe"));
+        assert!(short.is_some_and(|d| d.written >= 5_000_000), "{drained:#?}");
         for name in ["index.json", "replaced.json", "held.db"] {
             let found: Vec<_> = mine
                 .rewritten
