@@ -16,5 +16,6 @@
   cannot be saved.
 - A trace uses limited memory and cannot follow a reused process id to the wrong program.
 - Setup stops if the running service cannot be stopped, and works with a disconnected remote session.
+- Runs on a clean Windows, without the Visual C++ runtime installed.
 - Unanswered alerts and your choices survive a restart; a trace that ends after midnight still alerts.
 - The tray talks only to a pipe made by an administrator or SYSTEM.
