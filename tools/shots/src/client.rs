@@ -24,6 +24,7 @@ pub fn alert(signed: bool) -> Alert {
         path: path.into(),
         written,
         size,
+        hours: 14,
     };
     Alert {
         id: 1,

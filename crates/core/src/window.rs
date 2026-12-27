@@ -23,6 +23,9 @@ pub struct Rewrite {
     pub path: String,
     pub written: u64,
     pub size: u64,
+    /// In how many of the 24 hours it was written.
+    #[serde(default)]
+    pub hours: u32,
 }
 
 /// Bytes by hour.
@@ -254,15 +257,15 @@ impl Window {
                 path: f.path.clone(),
                 written: f.written(),
                 size: f.size,
+                hours: f.hours.len() as u32,
             })
             .collect();
         files.sort_by(|a, b| b.written.cmp(&a.written).then_with(|| a.path.cmp(&b.path)));
         files
     }
 
-    /// The user expects what `app` rewrites now, and the files `listed` in the alert they answered,
-    /// which was about `hours` hours.
-    pub fn expect(&mut self, app: &AppKey, listed: &[Rewrite], hours: u32) {
+    /// The user expects what `app` rewrites now, and the files `listed` in the alert they answered.
+    pub fn expect(&mut self, app: &AppKey, listed: &[Rewrite]) {
         let mut files: Vec<(String, Hours)> = self
             .unexpected(app)
             .into_iter()
@@ -272,7 +275,7 @@ impl Window {
         let known = self.apps.get(app).map(|a| &a.files);
         for f in listed {
             if !known.is_some_and(|known| known.contains_key(&f.path.to_lowercase())) {
-                let hours = hours.max(1);
+                let hours = f.hours.max(1);
                 files.push((
                     f.path.clone(),
                     (0..hours).map(|h| (h, f.written / u64::from(hours))).collect(),
@@ -379,8 +382,7 @@ mod tests {
     fn expect(w: &mut Window) {
         let mut files = w.files(&app());
         files.truncate(20);
-        let hours = w.rewritten(&app()).len() as u32;
-        w.expect(&app(), &files, hours);
+        w.expect(&app(), &files);
         assert!(w.rewritten(&app()).is_empty());
     }
     fn total(w: &Window) -> u64 {
@@ -578,10 +580,11 @@ mod tests {
             path: r"C:\a.db".into(),
             written: 2_400 * MB,
             size: MB,
+            hours: 1,
         }];
-        w.expect(&app(), &listed, 6);
+        w.expect(&app(), &listed);
         for hour in 0..24 {
-            write(&mut w, hour, r"C:\a.db", 400 * MB);
+            write(&mut w, hour, r"C:\a.db", 2_400 * MB);
         }
         assert_eq!(total(&w), 0);
     }

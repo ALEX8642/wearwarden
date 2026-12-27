@@ -398,7 +398,7 @@ impl Engine {
                     raised.volume = 0;
                 }
                 if let Some(a) = alert.filter(|a| !a.rewrites.is_empty()) {
-                    self.window.expect(&a.app, &a.rewrites, a.hours);
+                    self.window.expect(&a.app, &a.rewrites);
                 }
                 let answer = self.answer(id, |store, a| match a.reason {
                     Some(_) => store.set_expected(&a.app, a.day, a.today),

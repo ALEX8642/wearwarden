@@ -11,6 +11,11 @@ pub struct WriteFilter {
 }
 
 impl WriteFilter {
+    /// The object is gone, and its address may be used again.
+    pub fn closed(&mut self, object: usize) {
+        self.last.remove(&object);
+    }
+
     /// Whether this write event on file object `object` should be counted.
     pub fn accept(&mut self, object: usize, offset: u64, size: u32, flags: u32) -> bool {
         if flags & PAGING != 0 {
@@ -39,6 +44,13 @@ mod tests {
     fn a_real_second_write_at_the_same_place_counts() {
         let mut f = WriteFilter::default();
         assert!(f.accept(1, 0, 100, 0x60a00));
+        assert!(f.accept(1, 0, 100, 0x60a00));
+    }
+    #[test]
+    fn another_file_at_the_same_address_is_not_a_repeat() {
+        let mut f = WriteFilter::default();
+        assert!(f.accept(1, 0, 100, 0));
+        f.closed(1);
         assert!(f.accept(1, 0, 100, 0x60a00));
     }
     #[test]

@@ -28,7 +28,10 @@ use wearwarden_core::{
     recorder,
     tracefilter::WriteFilter,
 };
-use windows_sys::Win32::{Storage::FileSystem::QueryDosDeviceW, System::Diagnostics::Etw::*};
+use windows_sys::Win32::{
+    Storage::FileSystem::{GetDriveTypeW, QueryDosDeviceW},
+    System::Diagnostics::Etw::*,
+};
 
 /// The installer stops this session by name.
 const SESSION: &str = "wearwarden-inspect";
@@ -48,6 +51,7 @@ const STOP: u16 = 2;
 
 /// Windows' own "System" process.
 const SYSTEM: u32 = 4;
+const DRIVE_REMOTE: u32 = 4;
 const LOOK_EVERY: Duration = Duration::from_secs(15);
 /// Looks without a single event before the trace is taken to be dead, or a lookup to be stuck.
 const TOO_MANY_LOOKS: u32 = 20;
@@ -202,6 +206,7 @@ impl State {
 
     fn closed(&mut self, object: usize) {
         self.names.remove(&object);
+        self.filter.closed(object);
         if let Some(u) = self.unnamed.remove(&object) {
             self.meter.wrote(&u.program, u.bytes);
         }
@@ -556,10 +561,15 @@ fn events_lost() -> Option<u64> {
     control(EVENT_TRACE_CONTROL_QUERY).map(|p| u64::from(p.EventsLost) + u64::from(p.RealTimeBuffersLost))
 }
 
+/// Drives with letters, apart from network shares.
 fn drives() -> Vec<(String, String)> {
     (b'A'..=b'Z')
         .filter_map(|letter| {
             let drive = format!("{}:", letter as char);
+            let root = wide(format!("{drive}\\"));
+            if unsafe { GetDriveTypeW(root.as_ptr()) } == DRIVE_REMOTE {
+                return None;
+            }
             let mut target = [0u16; 512];
             let n = unsafe { QueryDosDeviceW(wide(&drive).as_ptr(), target.as_mut_ptr(), 512) };
             (n > 0).then(|| (from_wide(&target), drive))

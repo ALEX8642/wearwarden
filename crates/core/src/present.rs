@@ -327,6 +327,7 @@ mod tests {
             path: r"C:\x.json".into(),
             written: 30_000_000_000,
             size: 40_000_000,
+            hours: 6,
         }
     }
 
