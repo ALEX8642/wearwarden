@@ -46,6 +46,11 @@ Done when: a tester outside the owner's network has installed it and a report fr
 - **The tray icon shows the state.** Today it never changes. Normal shield: watching, nothing found. Amber dot: an alert
   is waiting for an answer. Grey: not watching. The tooltip says more, such as which program is building up towards an alert
   and how far it is; that alone never changes the icon, because ordinary programs get part of the way on many days.
+- **Alerts explain known programs.** The community list gains, per program and file: what the file is for, whether the writing
+  is a choice or looks avoidable, the setting that changes it, what that costs, and a link to the measurement. The alert still
+  appears; the list never hides one. Text only: the app does not change other programs' settings. Entries need a day
+  of measurement, like `docs/known-heavy-writers.md`, which should be made from the same data. First: Intel's program, then
+  Firefox's session file if the test confirms it.
 
 ## 7. Beta
 A tagged release with the installer and its `.sig`, code-signed if SignPath accepts the project.
