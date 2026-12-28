@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (0.1.0)
+## 0.1.0 (in alpha; latest: alpha 4)
 - Watches every file write instead of taking short looks, so slow, steady rewriting is caught within a day of
   use. Network traffic no longer counts, so totals are lower than before.
 - Rewriting never becomes normal by going on for long. "This is expected" covers those files at that rate.
