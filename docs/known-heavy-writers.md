@@ -40,10 +40,24 @@ Its service, `esrv_svc.exe` (signed by Intel Corporation), saves to small databa
   some events, so the rewriting there is a minimum. In the virtual machine it lost none, and Windows' own counter for
   the process agreed (2.34 GB, read a few minutes later). These are writes programs asked for; the drive's own count
   can differ.
-- **What it saves:** readings such as processor use, network traffic and the names of the busiest programs, every few
-  seconds. The virtual machine's database (SQLite) held about 646,000 rows after a day, roughly 45 bytes each. The
-  service made about 574,000 writes averaging 4 KB, the size of one database page. That fits saving a few small rows
-  at a time, each save rewriting whole pages. We have not seen Intel's code, so the cause is our reading.
+- **What it saves:** processor use and frequency, network and disk traffic, and the busiest programs, every few seconds.
+  It also records every program that starts, with its full command line and the Windows account ID it ran under. Intel's
+  [own description](https://www.intel.com/content/www/us/en/support/topics/idsa-cip.html) mentions how often and how long
+  programs are used, not command lines or account IDs. This is what is stored on the PC; with the network off, we did not
+  see what gets sent.
+- **Why so much writing:** after a day the virtual machine's database (SQLite) held about 646,000 rows, roughly 45 bytes
+  each. The service made about 574,000 writes averaging 4 KB, the size of one database page. That fits saving a few small
+  rows at a time, each save rewriting whole pages. We have not seen Intel's code, so the cause is our reading.
+- **Most of it is avoidable.** We saved the same rows into the same database layout in bigger batches:
+
+  | Same rows, same 28.8 MB file | Written |
+  |---|---|
+  | Intel's service, as measured | 2,315 MB |
+  | Saved once a second | 440 MB |
+  | Saved once a minute | 68 MB, 97% less |
+  | Saved every 10 minutes | 34 MB, 98.5% less |
+
+  The cost is losing up to that much data if the PC loses power. Nothing on the PC needs these readings.
 - **Where the files are:** `C:\Windows\System32\config\systemprofile\AppData\Local\Intel\SUR\QUEENCREEK\intermediate_data`
 - **Check your PC, or repeat the test:** [runbook](intel-cip-runbook.md).
 - **What it means:** about 4 TB a year at the laptop's rate, under 1 TB at the idle machine's. That alone will not wear

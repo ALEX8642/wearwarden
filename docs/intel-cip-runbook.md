@@ -86,7 +86,30 @@ SELECT (SELECT COUNT(*) FROM COUNTERS_DOUBLE_TIME_DATA)
      + (SELECT COUNT(*) FROM COUNTERS_LL_TIME_DATA);
 ```
 
-**Do not post the database.** It holds the names of programs that ran on the machine.
+**Do not post the database.** It holds the full command line of every program that started, which can include file names or
+even passwords, and your Windows account ID.
+
+### See how much of the writing is avoidable
+
+On Linux or WSL, [`tools/intel-cip-replay.py`](../tools/intel-cip-replay.py) saves the same rows again in batches of
+different sizes and counts the bytes written:
+
+```sh
+python3 tools/intel-cip-replay.py copy.db
+```
+
+| Same 645,535 rows, saved | Written | Times the file's size |
+|---|---|---|
+| each row on its own | 5,318 MB | 185 |
+| **Intel's service, as measured** | **2,315 MB** | **80** |
+| each moment | 476 MB | 17 |
+| each second | 440 MB | 15 |
+| each minute | 68 MB | 2.4 |
+| each 10 minutes | 34 MB | 1.2 |
+| each hour | 30 MB | 1.0 |
+
+The script uses the SQLite settings that write least. A program that also keeps a journal on disk writes more in every row
+of the table.
 
 ### What we got
 
