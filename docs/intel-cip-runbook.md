@@ -11,8 +11,8 @@ just as useful.
    ```powershell
    $dir = 'C:\Windows\System32\config\systemprofile\AppData\Local\Intel\SUR\QUEENCREEK\intermediate_data'
    Get-CimInstance Win32_Process -Filter "Name='esrv_svc.exe'" |
-     Select-Object CreationDate, WriteTransferCount, WriteOperationCount
-   Get-ChildItem $dir -Filter *.db | Select-Object Name, Length
+     Format-List CreationDate, WriteTransferCount, WriteOperationCount
+   Get-ChildItem $dir -Filter *.db | Format-Table Name, Length
    ```
 
 2. Wait an hour with the PC on, then run it again.
@@ -59,12 +59,21 @@ on some Windows PC to build the counter.
 
 ### Look inside the database
 
-The service keeps the file open, so copy it while allowing others to write. The path is the same as in part 1:
+Only the system account may read the file, and the service keeps it open. So run the copy as the system account, once, from
+an administrator PowerShell:
 
 ```powershell
+@'
+$dir = 'C:\Windows\System32\config\systemprofile\AppData\Local\Intel\SUR\QUEENCREEK\intermediate_data'
 $from = [IO.File]::Open("$dir\w-000000.db", 'Open', 'Read', 'ReadWrite,Delete')
 $to = [IO.File]::Create('C:\lab\copy.db')
 $from.CopyTo($to); $to.Close(); $from.Close()
+'@ | Set-Content C:\lab\copy.ps1
+$run = New-ScheduledTaskAction -Execute powershell.exe -Argument '-NoProfile -ExecutionPolicy Bypass -File C:\lab\copy.ps1'
+Register-ScheduledTask -TaskName copy-db -Action $run -User SYSTEM | Out-Null
+Start-ScheduledTask copy-db
+Start-Sleep 10
+Unregister-ScheduledTask copy-db -Confirm:$false
 ```
 
 Open the copy with any SQLite tool. A copy taken during a write can be damaged, so run `PRAGMA integrity_check;` first and
