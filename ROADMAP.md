@@ -42,6 +42,11 @@ Brought forward from phases 6 and 7 so testers have a download page: public repo
 pre-release, labelled alpha. Not signed for silent updates, and not announced in the app.
 Done when: a tester outside the owner's network has installed it and a report from them arrived.
 
+## Alpha 5
+- **The tray icon shows the state.** Today it never changes. Normal shield: watching, nothing found. Amber dot: an alert
+  is waiting for an answer. Grey: not watching. The tooltip says more, such as which program is building up towards an alert
+  and how far it is; that alone never changes the icon, because ordinary programs get part of the way on many days.
+
 ## 7. Beta
 A tagged release with the installer and its `.sig`, code-signed if SignPath accepts the project.
 If not, Windows warns about an unknown publisher; the README says so.
