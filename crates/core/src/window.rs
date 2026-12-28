@@ -8,6 +8,8 @@ const HOURS: usize = 24;
 const TICKS: u32 = 10;
 /// Bounds memory if a program rewrites a vast number of files.
 const MOST_FILES: usize = 500;
+/// Bounds memory over all programs: each counts as one, and so does each of its files.
+const MOST_ENTRIES: usize = 10_000;
 const OTHERS: &str = "(other files)";
 /// With more than this, what is expected is remembered by folder, or for the whole program.
 const MOST_PATTERNS: usize = 20;
@@ -56,6 +58,16 @@ struct App {
     files: HashMap<String, Files>,
 }
 
+impl App {
+    fn entries(&self) -> usize {
+        1 + self.files.len()
+    }
+
+    fn written(&self) -> u64 {
+        self.restored.values().sum::<u64>() + self.files.values().map(Files::written).sum::<u64>()
+    }
+}
+
 /// Bytes an hour the user called expected, by file pattern, folder (`c:\acme\*`) or `*`.
 pub type Expected = BTreeMap<String, u64>;
 
@@ -75,6 +87,8 @@ pub struct Window {
     /// The last hour in which some writes were missed.
     lost: Option<u32>,
     apps: HashMap<AppKey, App>,
+    /// At least as many as `apps` holds, counted again when it reaches the limit.
+    entries: usize,
     expected: HashMap<AppKey, Expected>,
 }
 
@@ -169,6 +183,13 @@ impl Window {
         if !self.awake.contains(&new.hour) {
             self.count_hour(new.hour);
         }
+        self.entries += match self.apps.get(app) {
+            None => 2,
+            Some(app) => usize::from(!app.files.contains_key(&new.path.to_lowercase())),
+        };
+        if self.entries > MOST_ENTRIES {
+            self.make_room();
+        }
         let app = self.apps.entry(app.clone()).or_default();
         let mut file = Files {
             path: new.path.clone(),
@@ -195,6 +216,28 @@ impl Window {
             .entry(key)
             .and_modify(|f| f.absorb(&file))
             .or_insert(file);
+    }
+
+    /// Forgets the programs that rewrote least, until a quarter is free: any that matters grows
+    /// past them before the next time.
+    fn make_room(&mut self) {
+        // The one about to be added counts too.
+        self.entries = 2 + self.apps.values().map(App::entries).sum::<usize>();
+        if self.entries <= MOST_ENTRIES {
+            return;
+        }
+        let mut least: Vec<_> = self
+            .apps
+            .iter()
+            .map(|(key, app)| (app.written(), key.clone()))
+            .collect();
+        least.sort_unstable_by_key(|(written, _)| *written);
+        for (_, key) in least {
+            if self.entries <= MOST_ENTRIES / 4 * 3 {
+                break;
+            }
+            self.entries -= self.apps.remove(&key).map_or(0, |app| app.entries());
+        }
     }
 
     /// Some writes in this hour were not seen.
@@ -337,6 +380,7 @@ impl Window {
     pub fn restore(&mut self, kept: Kept) {
         self.awake = kept.awake;
         self.lost = kept.lost;
+        self.entries += kept.apps.len();
         for (app, hours) in kept.apps {
             self.apps.entry(app).or_default().restored = hours.into_iter().collect();
         }
@@ -625,5 +669,30 @@ mod tests {
             (files[0].path.as_str(), files[1].path.as_str()),
             ("culprit.db", OTHERS)
         );
+    }
+    #[test]
+    fn countless_programs_do_not_fill_memory_or_hide_the_worst() {
+        let mut w = Window::default();
+        for n in 0..30_000 {
+            let new = Rewritten {
+                path: format!("f{n}"),
+                size: 1,
+                bytes: 1_000,
+                hour: 0,
+            };
+            let program = AppKey {
+                publisher: None,
+                program: format!("{n}.exe"),
+            };
+            w.add(&program, &new);
+            write(&mut w, 0, "culprit.db", 1_000);
+            let entries: usize = if n % 1_000 == 0 {
+                w.apps.values().map(App::entries).sum()
+            } else {
+                0
+            };
+            assert!(entries <= MOST_ENTRIES, "{entries}");
+        }
+        assert_eq!(total(&w), 30_000_000);
     }
 }
