@@ -18,7 +18,8 @@ reported to vendor, fixed in version X).
 
 ### Intel Computing Improvement Program 2.4.11261
 Status: **confirmed** on two systems, a laptop (2026-12-26) and a clean virtual machine (2026-12-28).
-Report to Intel: to follow.
+[Reported to Intel](https://community.intel.com/t/computing-improvement-program-esrv-svc-exe-rewrites-its-databases-about-80-times-over-each-day/147201)
+on 2026-12-28; no answer yet.
 
 An optional program that collects usage data for Intel. It can arrive with Intel Driver & Support Assistant.
 Its service, `esrv_svc.exe` (signed by Intel Corporation), saves to small databases and rewrites them all day.
