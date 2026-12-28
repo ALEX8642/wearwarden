@@ -56,7 +56,8 @@ pub fn enable_debug_privilege() {
     }
 }
 
-fn all_handles() -> Vec<Entry> {
+/// `None` if Windows will not say.
+fn all_handles() -> Option<Vec<Entry>> {
     let mut size = 1 << 22;
     loop {
         let mut buffer = vec![0u64; size / 8];
@@ -73,29 +74,30 @@ fn all_handles() -> Vec<Entry> {
             continue;
         }
         if status < 0 {
-            return Vec::new();
+            return None;
         }
         // Layout: count, reserved, then the entries.
         let count = buffer[0] as usize;
         let fits = (size - 16) / mem::size_of::<Entry>();
         let first = unsafe { buffer.as_ptr().add(2).cast::<Entry>() };
-        return unsafe { std::slice::from_raw_parts(first, count.min(fits)) }.to_vec();
+        return Some(unsafe { std::slice::from_raw_parts(first, count.min(fits)) }.to_vec());
     }
 }
 
-/// Paths of the disk files among `objects` that any of `pids` holds open.
-pub fn names(pids: &[u32], objects: &HashSet<usize>) -> HashMap<usize, String> {
+/// Paths of the disk files among `objects` that some process holds open, or `None` if Windows gave
+/// no list of what is open.
+pub fn names(objects: &HashSet<usize>) -> Option<HashMap<usize, String>> {
     let mut found = HashMap::new();
-    for entry in all_handles() {
+    for entry in all_handles()? {
         let pid = entry.pid as u32;
-        if !pids.contains(&pid) || !objects.contains(&entry.object) || found.contains_key(&entry.object) {
+        if !objects.contains(&entry.object) || found.contains_key(&entry.object) {
             continue;
         }
         if let Some(path) = path_of(pid, entry.handle) {
             found.insert(entry.object, path);
         }
     }
-    found
+    Some(found)
 }
 
 fn path_of(pid: u32, handle: usize) -> Option<String> {

@@ -65,6 +65,6 @@ Its service, `esrv_svc.exe` (signed by Intel Corporation), saves to small databa
 - **What you can do:** the program is optional. Uninstall "Intel(R) Computing Improvement Program" in Windows Settings,
   under Installed apps. Drivers do not need it, and on the laptop the writing stopped.
 
-Found while testing WearWarden. The alphas do not flag it: alpha 3 ran beside it in the virtual machine all day and stayed
-silent, because it writes steadily just below their limit. The rule being tested for the next version flags it after
-21 hours when run over the same log.
+Found while testing WearWarden. Alphas 1 to 3 do not flag it: alpha 3 ran beside it in the virtual machine all day and stayed
+silent, because it writes steadily just below their limit. Alpha 4 has a new rule, which flags it
+after 21 hours when run over the same log.

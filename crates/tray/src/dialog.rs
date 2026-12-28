@@ -3,7 +3,7 @@ use crate::form::{shield, wide};
 use std::{mem, ptr};
 use wearwarden_core::{
     engine::Alert,
-    present::{alert_text, share_url, size, SHARE_WARNING},
+    present::{alert_text, is_about_volume, share_url, size, SHARE_WARNING},
     protocol::{Request, Response},
 };
 use windows_sys::Win32::{
@@ -158,16 +158,22 @@ pub fn alert(alert: &Alert, ask: impl Fn(Request) -> Option<Response>, exclude: 
     let mut buttons = vec![
         (
             EXPECTED,
-            "This is expected\nStay quiet unless it writes three times as much",
+            if is_about_volume(alert) {
+                "This is expected\nStay quiet unless it writes three times as much"
+            } else {
+                "This is expected\nStay quiet unless it is other files, or three times as much"
+            },
         ),
         (SNOOZE, "Snooze for a week"),
     ];
     // Unsigned programs are never shared or excluded.
     if alert.app.publisher.is_some() {
-        buttons.push((
-            EXCLUDE,
-            "Ignore how much it writes\nRewriting the same files still raises an alert",
-        ));
+        if is_about_volume(alert) {
+            buttons.push((
+                EXCLUDE,
+                "Ignore how much it writes\nRewriting the same files still raises an alert",
+            ));
+        }
         buttons.push((
             SHARE,
             "Share with other users\u{2026}\nShows exactly what would be sent first",

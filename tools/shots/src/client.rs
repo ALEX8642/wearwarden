@@ -6,9 +6,8 @@ use wearwarden_core::{
     engine::Alert,
     protocol::{Request, Response, Status},
     report::Working,
-    rewrite::Rewrite,
-    rules::Reason,
     sample::AppKey,
+    window::Rewrite,
 };
 
 pub static DOWN: AtomicBool = AtomicBool::new(false);
@@ -25,27 +24,32 @@ pub fn alert(signed: bool) -> Alert {
         path: path.into(),
         written,
         size,
+        hours: 14,
     };
     Alert {
         id: 1,
         app: app(if signed { "Example Corporation" } else { "" }, "overlay.exe"),
-        today: 61_400_000_000,
+        today: 6_900_000_000,
         typical: signed.then_some(840_000_000),
-        reason: Some(Reason::DailyCap),
+        reason: None,
         rewrites: vec![
             file(
                 r"C:\Users\alex\AppData\Local\Example\Overlay\telemetry.db",
-                941_654_016,
-                12_423_168,
+                5_520_000_000,
+                12_400_000,
             ),
             file(
                 r"C:\Users\alex\AppData\Local\Example\Overlay\cache\index.json",
-                201_449_472,
-                2_379_776,
+                910_000_000,
+                2_400_000,
             ),
         ],
         drive_total: Some(18_700_000_000_000),
         day: 0,
+        rewritten: 6_430_000_000,
+        hours: 14,
+        rewriting: true,
+        at_least: false,
     }
 }
 
@@ -61,7 +65,7 @@ pub fn ask(request: &Request) -> io::Result<Response> {
         Request::GetAlerts => Response::Alerts(vec![alert(true)]),
         Request::GetStatus => Response::Status(Status {
             version: "0.1.0".into(),
-            parts: ["sampling", "trace", "pipe"].map(part).to_vec(),
+            parts: ["trace", "pipe"].map(part).to_vec(),
             errors: Vec::new(),
             debug_log: None,
         }),

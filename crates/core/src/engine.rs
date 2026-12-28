@@ -4,33 +4,36 @@ use crate::diag::Code;
 use crate::{
     guard::redact_other_users,
     index::{parse_index, Exclusions, Index},
+    meter::Rewritten,
     paths::known_folders,
     protocol::{Request, Response},
-    rewrite::{find_rewrites, FileEvent, Rewrite},
-    rules::{judge, Reason, Sensitivity},
-    sample::{Accumulator, AppKey, ProcSample},
+    rules::{is_rewriting, judge, Reason, Sensitivity},
+    sample::AppKey,
     scrub::{scrub_path, share_text, Signature},
     store::{Store, KEEP_DAYS},
+    window::{Kept, Rewrite, Window},
 };
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
-/// One-minute ticks before the first-install look at the heaviest writers.
-pub const FIRST_RUN_TICKS: u32 = 60;
-const HEAVIEST: usize = 5;
-const EXCLUDED_EVERY_DAYS: u32 = 7;
 const MAX_ALERTS: usize = 50;
 /// Files listed in one alert, worst first.
 const MAX_FILES: usize = 20;
+/// Bytes rewritten before a file is named in an alert about how much was written.
+const WORTH_NAMING: u64 = 100_000_000;
 /// Days of an app's own history before its "normal" is quoted.
 const TYPICAL_AFTER: usize = 7;
-const FIRST_RUN_DONE: &str = "first_run_done";
 // What is kept across restarts, by name.
 const ALERTS: &str = "alerts";
 const INDEX: &str = "index";
 const SENSITIVITY: &str = "sensitivity";
 const EXCLUSIONS: &str = "exclusions";
+const REWRITING: &str = "rewriting";
+const EXPECTED_FILES: &str = "expected_files";
+const RAISED: &str = "raised";
+/// Hours before a program that goes on rewriting is reported again: about daily, not at midnight.
+const REWRITING_AGAIN_AFTER: u32 = 20;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Alert {
@@ -45,34 +48,65 @@ pub struct Alert {
     pub drive_total: Option<u64>,
     #[serde(default)]
     pub day: u32,
+    /// Bytes rewritten in the last 24 hours of use, and in how many of those hours.
+    #[serde(default)]
+    pub rewritten: u64,
+    #[serde(default)]
+    pub hours: u32,
+    /// Rewriting alone is reason enough for this alert.
+    #[serde(default)]
+    pub rewriting: bool,
+    /// Some writes were missed, so the figures are minimums.
+    #[serde(default)]
+    pub at_least: bool,
 }
 
-/// A request to trace these processes' file writes.
+/// What one program wrote to files since the last tick.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Inspect {
+pub struct Activity {
     pub app: AppKey,
-    /// Process ids with when each started, as an id can be reused before the trace begins.
-    pub pids: Vec<(u32, u64)>,
-    /// The day it was asked for: the trace can end after midnight.
-    pub day: u32,
+    pub written: u64,
+    pub rewritten: Vec<Rewritten>,
+}
+
+/// Looked up only when there is something to say.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Facts {
+    pub version: Option<String>,
+    pub drive_total: Option<u64>,
+}
+
+/// When a program was last reported, so that a restart does not repeat it.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+struct Raised {
+    /// The day, or 0.
+    volume: u32,
+    /// The hour, or 0.
+    rewriting: u32,
+}
+
+impl Raised {
+    fn rewriting_lately(self, hour: u32) -> bool {
+        // An hour still to come means the clock was wrong before.
+        self.rewriting != 0
+            && hour
+                .checked_sub(self.rewriting)
+                .is_some_and(|ago| ago < REWRITING_AGAIN_AFTER)
+    }
 }
 
 pub struct Engine {
     store: Store,
     exclusions: Exclusions,
     defaults: Vec<AppKey>,
-    drive_total: Option<u64>,
     index: Index,
     sensitivity: Sensitivity,
-    accumulator: Accumulator,
-    primed: bool,
+    window: Window,
     day: u32,
     unsaved: HashMap<AppKey, u64>,
-    pids: HashMap<AppKey, Vec<(u32, u64)>>,
-    inspected_today: HashSet<AppKey>,
-    excluded_looked: HashMap<AppKey, u32>,
-    ticks: u32,
-    first_run_done: bool,
+    raised: HashMap<AppKey, Raised>,
+    /// Days that are not normal for an app, until that is saved.
+    odd: Vec<(AppKey, u32)>,
     alerts: Vec<Alert>,
     next_id: u64,
     versions: HashMap<AppKey, String>,
@@ -85,23 +119,17 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(store: Store, exclusions: Exclusions) -> Self {
-        let first_run_done = store.has_flag(FIRST_RUN_DONE).unwrap_or(false);
         let mut engine = Self {
             store,
             defaults: exclusions.0.clone(),
-            drive_total: None,
             exclusions,
             index: Index::default(),
             sensitivity: Sensitivity::default(),
-            accumulator: Accumulator::default(),
-            primed: false,
+            window: Window::default(),
             day: 0,
             unsaved: HashMap::new(),
-            pids: HashMap::new(),
-            inspected_today: HashSet::new(),
-            excluded_looked: HashMap::new(),
-            ticks: 0,
-            first_run_done,
+            raised: HashMap::new(),
+            odd: Vec::new(),
             alerts: Vec::new(),
             next_id: 1,
             versions: HashMap::new(),
@@ -124,6 +152,13 @@ impl Engine {
         if let Ok(Some(text)) = self.store.kept(INDEX) {
             self.index = parse_index(text.as_bytes()).unwrap_or_default();
         }
+        if let Some(kept) = self.kept::<Kept>(REWRITING) {
+            self.window.restore(kept);
+        }
+        self.window
+            .set_expected(self.kept(EXPECTED_FILES).unwrap_or_default());
+        let raised: Vec<(AppKey, Raised)> = self.kept(RAISED).unwrap_or_default();
+        self.raised = raised.into_iter().collect();
     }
 
     fn kept<T: serde::de::DeserializeOwned>(&self, name: &str) -> Option<T> {
@@ -155,123 +190,159 @@ impl Engine {
         self.next_id = self.next_id.max(id);
     }
 
-    pub fn set_drive_total(&mut self, bytes: Option<u64>) {
-        self.drive_total = bytes;
-    }
-
     pub fn set_profile(&mut self, profile: Option<String>) {
         self.profile = profile;
     }
 
-    pub fn needs_version(&self, app: &AppKey) -> bool {
-        !self.versions.contains_key(app)
+    /// Some writes were not seen just now.
+    pub fn lost_events(&mut self, hour: u32) {
+        self.window.lost(hour);
     }
 
-    pub fn set_version(&mut self, app: AppKey, version: String) {
-        self.versions.insert(app, version);
+    /// The first hour whose writes still matter.
+    pub fn since(&self) -> u32 {
+        self.window.since()
     }
 
-    /// Call about once a minute. Returns the apps to trace now.
-    pub fn tick(&mut self, day: u32, samples: &[ProcSample]) -> Vec<Inspect> {
+    /// Call about once a minute with what was written since. `hour` counts hours since 1970.
+    /// Returns how many alerts were raised.
+    pub fn tick(
+        &mut self,
+        day: u32,
+        hour: u32,
+        activity: Vec<Activity>,
+        facts: &mut dyn FnMut(&AppKey) -> Facts,
+    ) -> usize {
         if day != self.day {
-            if self.primed {
+            if self.day != 0 {
                 self.alerts.retain(|a| a.day >= day.saturating_sub(KEEP_DAYS));
                 self.save();
                 if self.store.prune(day).is_err() {
                     self.fault.set(Some(Code::Save));
                 }
-                self.inspected_today.clear();
             }
             self.day = day;
+            self.raised
+                .retain(|_, r| r.volume == day || r.rewriting_lately(hour));
         }
-        self.pids.clear();
-        for s in samples {
-            self.pids
-                .entry(s.app.clone())
-                .or_default()
-                .push((s.pid, s.started));
-        }
-        let new = self.accumulator.add(samples);
-        if !self.primed {
-            self.primed = true;
-            return Vec::new();
-        }
-        for (app, bytes) in new.iter().filter(|(_, b)| **b > 0) {
-            *self.unsaved.entry(app.clone()).or_default() += bytes;
-        }
-        self.ticks = self.ticks.saturating_add(1);
-
-        let mut wanted: Vec<AppKey> = new
-            .keys()
-            .filter(|app| self.reason(app, day).is_some())
-            .cloned()
-            .collect();
-        wanted.sort_by(|a, b| a.program.cmp(&b.program));
-        if !self.first_run_done && self.ticks >= FIRST_RUN_TICKS {
-            self.first_run_done = true;
-            wanted.extend(self.heaviest());
-        }
-        if self.ticks >= FIRST_RUN_TICKS {
-            for app in self.heaviest() {
-                let due = self
-                    .excluded_looked
-                    .get(&app)
-                    .is_none_or(|d| day >= d + EXCLUDED_EVERY_DAYS);
-                if due && self.exclusions.contains(&app) {
-                    self.excluded_looked.insert(app.clone(), day);
-                    wanted.push(app);
-                }
+        self.window.awake(hour);
+        let mut active: Vec<AppKey> = Vec::new();
+        for a in activity {
+            *self.unsaved.entry(a.app.clone()).or_default() += a.written;
+            for file in &a.rewritten {
+                self.window.add(&a.app, file);
             }
+            active.push(a.app);
         }
-        wanted
-            .into_iter()
-            .filter_map(|app| {
-                let pids = self.pids.get(&app)?.clone();
-                self.inspected_today
-                    .insert(app.clone())
-                    .then_some(Inspect { app, pids, day })
-            })
-            .collect()
+        active.sort_by(|a, b| (&a.program, &a.publisher).cmp(&(&b.program, &b.publisher)));
+        active.dedup();
+        active
+            .iter()
+            .filter(|app| self.consider(app, hour, facts))
+            .count()
     }
 
-    /// The result of a trace. An empty list means it saw nothing or could not run.
-    pub fn inspected(&mut self, job: &Inspect, events: Vec<FileEvent>) {
-        let app = &job.app;
-        let mut rewrites = find_rewrites(&events);
-        rewrites.truncate(MAX_FILES);
-        let reason = self.reason(app, job.day);
-        if reason.is_none() && rewrites.is_empty() {
-            return;
+    /// Raise an alert if this program deserves one that it has not had lately.
+    fn consider(&mut self, app: &AppKey, hour: u32, facts: &mut dyn FnMut(&AppKey) -> Facts) -> bool {
+        let day = self.day;
+        let raised = self.raised.get(app).copied().unwrap_or_default();
+        let hours = self.window.rewritten(app);
+        let mut rewrites = self.window.files(app);
+        // Right after a restart the files are not known yet, and an alert has to name them.
+        let rewriting = is_rewriting(&hours, hour) && !raised.rewriting_lately(hour) && !rewrites.is_empty();
+        let mut reason = None;
+        if raised.volume != day {
+            reason = self.reason(app, day);
         }
-        let today = self.total(app, job.day);
-        let muted = self.store.is_muted(app, job.day, today, !rewrites.is_empty());
-        // Without the history there is nothing to judge against, or to say what was accepted.
-        let (Ok(muted), Some(history)) = (muted, self.history(app, job.day)) else {
+        if reason.is_none() && !rewriting {
+            return false;
+        }
+        let today = self.total(app, day);
+        let (Ok(snoozed), Ok(expected), Some(history)) = (
+            self.store.is_snoozed(app, day),
+            self.store.is_expected(app, day, today),
+            self.history(app, day),
+        ) else {
+            // Without the history there is nothing to judge against, or to say what was accepted.
             self.fault.set(Some(Code::History));
-            return;
+            return false;
         };
-        if muted {
-            return;
+        reason = reason.filter(|_| !expected);
+        if reason.is_none() && (snoozed || !rewriting) {
+            return false;
         }
-        self.alerts.retain(|a| &a.app != app);
-        let id = self.next_id;
-        self.next_id += 1;
-        let typical = percentile(&history, 50).filter(|_| history.len() >= TYPICAL_AFTER);
-        let drive_total = self.drive_total;
-        self.alerts.push(Alert {
-            id,
-            app: app.clone(),
-            today,
-            typical,
-            reason,
-            rewrites,
-            drive_total,
-            day: job.day,
-        });
+        self.raised.insert(
+            app.clone(),
+            Raised {
+                volume: if reason.is_some() { day } else { raised.volume },
+                rewriting: if rewriting && !snoozed {
+                    hour
+                } else {
+                    raised.rewriting
+                },
+            },
+        );
+        if !snoozed {
+            if !rewriting {
+                rewrites.retain(|r| r.written >= WORTH_NAMING);
+            }
+            rewrites.truncate(MAX_FILES);
+            let facts = facts(app);
+            if let Some(version) = facts.version {
+                self.versions.insert(app.clone(), version);
+            }
+            let id = self.next_id;
+            self.next_id += 1;
+            self.push_alert(Alert {
+                id,
+                app: app.clone(),
+                today,
+                typical: percentile(&history, 50).filter(|_| history.len() >= TYPICAL_AFTER),
+                reason,
+                rewrites,
+                drive_total: facts.drive_total,
+                day,
+                rewritten: hours.values().sum(),
+                hours: hours.len() as u32,
+                rewriting,
+                at_least: self.window.is_partial(),
+            });
+        }
+        // A snoozed day is no more normal than any other.
+        if reason.is_some() {
+            self.odd.push((app.clone(), day));
+        }
+        self.save();
+        !snoozed
+    }
+
+    /// One alert waits per program. A new one takes over what the old one said that it does not.
+    fn push_alert(&mut self, mut new: Alert) {
+        if let Some(at) = self.alerts.iter().position(|a| a.app == new.app) {
+            let old = self.alerts.remove(at);
+            // Whichever figures are taken over may be too low.
+            let mut taken = false;
+            if new.reason.is_none() && old.reason.is_some() {
+                new.reason = old.reason;
+                taken = true;
+                if old.day != new.day {
+                    (new.day, new.today, new.typical) = (old.day, old.today, old.typical);
+                }
+            }
+            if !new.rewriting && old.rewriting {
+                new.rewriting = true;
+                new.rewrites = old.rewrites;
+                (new.rewritten, new.hours) = (old.rewritten, old.hours);
+                taken = true;
+            }
+            if taken {
+                new.at_least |= old.at_least;
+            }
+        }
+        self.alerts.push(new);
         if self.alerts.len() > MAX_ALERTS {
             self.alerts.remove(0);
         }
-        self.save();
     }
 
     /// Alerts as the tray's user may see them.
@@ -290,17 +361,25 @@ impl Engine {
 
     /// Save together with one more change: both happen or neither does.
     fn save_with(&mut self, also: impl FnOnce(&Store) -> rusqlite::Result<()>) -> bool {
-        let (day, unsaved, first_run_done) = (self.day, &self.unsaved, self.first_run_done);
+        let (day, unsaved, odd) = (self.day, &self.unsaved, &self.odd);
+        let rewriting = serde_json::to_string(&self.window.keep()).unwrap_or_default();
+        let expected = serde_json::to_string(&self.window.expected()).unwrap_or_default();
         let alerts = serde_json::to_string(&self.alerts).unwrap_or_default();
+        let mut raised: Vec<_> = self.raised.iter().collect();
+        raised.sort_by(|a, b| (&a.0.program, &a.0.publisher).cmp(&(&b.0.program, &b.0.publisher)));
+        let raised = serde_json::to_string(&raised).unwrap_or_default();
         let saved = self.store.atomically(|store| {
-            store.mark_running(day)?;
             for (app, bytes) in unsaved {
                 store.add_day(app, day, *bytes)?;
             }
-            if first_run_done {
-                store.set_flag(FIRST_RUN_DONE)?;
+            for (app, day) in odd {
+                store.mark_odd(app, *day)?;
             }
+            store.settle_expected()?;
             store.keep(ALERTS, &alerts)?;
+            store.keep(REWRITING, &rewriting)?;
+            store.keep(EXPECTED_FILES, &expected)?;
+            store.keep(RAISED, &raised)?;
             also(store)
         });
         // Anything that fails to save stays in memory for next time.
@@ -309,6 +388,7 @@ impl Engine {
             return false;
         }
         self.unsaved.clear();
+        self.odd.clear();
         self.saves += 1;
         true
     }
@@ -316,15 +396,34 @@ impl Engine {
     pub fn handle(&mut self, request: Request, day: u32) -> Response {
         match request {
             Request::GetAlerts => Response::Alerts(self.visible_alerts()),
-            Request::Expected(id) => self.answer(id, |store, a| {
-                store.set_expected(&a.app, a.today, !a.rewrites.is_empty())
-            }),
+            Request::Expected(id) => {
+                let alert = self.alerts.iter().find(|a| a.id == id).cloned();
+                let before = (self.window.clone(), self.raised.clone());
+                if let Some(raised) = alert.as_ref().and_then(|a| self.raised.get_mut(&a.app)) {
+                    // What is expected has a limit, and passing it today is news again.
+                    raised.volume = 0;
+                }
+                if let Some(a) = alert.filter(|a| !a.rewrites.is_empty()) {
+                    self.window.expect(&a.app, &a.rewrites);
+                }
+                let answer = self.answer(id, |store, a| match a.reason {
+                    Some(_) => store.set_expected(&a.app, a.day, a.today),
+                    None => Ok(()),
+                });
+                if answer != Response::Ok {
+                    (self.window, self.raised) = before;
+                }
+                answer
+            }
             Request::Snooze(id) => self.answer(id, |store, a| store.snooze(&a.app, day + 7)),
             Request::Dismiss(id) => self.answer(id, |_, _| Ok(())),
             Request::ShareText(id) => Response::Text(self.share(id)),
             Request::DeleteHistory => {
                 self.unsaved.clear();
+                self.odd.clear();
                 self.alerts.clear();
+                self.window.clear();
+                self.raised.clear();
                 match self.store.delete_all() {
                     Ok(()) => Response::Ok,
                     Err(e) => Response::Error(e.to_string()),
@@ -412,14 +511,6 @@ impl Engine {
         top
     }
 
-    fn heaviest(&self) -> Vec<AppKey> {
-        self.top(self.day)
-            .into_iter()
-            .take(HEAVIEST)
-            .map(|(app, _)| app)
-            .collect()
-    }
-
     fn share(&self, id: u64) -> Option<String> {
         let alert = self.alerts.iter().find(|a| a.id == id)?;
         let publisher = alert.app.publisher.as_ref()?;
@@ -443,7 +534,7 @@ impl Engine {
         let ratio = alert
             .rewrites
             .iter()
-            .map(|r| r.written / r.size)
+            .map(|r| r.written / r.size.max(1))
             .max()
             .unwrap_or(1);
         share_text(
@@ -471,14 +562,10 @@ fn percentile(days: &[u64], percent: usize) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        protocol::{Request, Response},
-        rewrite::FileEvent,
-        sample::{AppKey, ProcSample},
-        store::Store,
-    };
 
     const GB: u64 = 1_000_000_000;
+    const MB: u64 = 1_000_000;
+    const FILE: &str = r"C:\ProgramData\Acme\x.json";
 
     fn app(name: &str) -> AppKey {
         AppKey {
@@ -486,33 +573,51 @@ mod tests {
             program: name.into(),
         }
     }
-    fn p(pid: u32, name: &str, written: u64) -> ProcSample {
-        ProcSample {
-            pid,
-            started: 1,
+    fn wrote(name: &str, written: u64) -> Activity {
+        Activity {
             app: app(name),
             written,
+            rewritten: vec![],
         }
     }
-    fn job(day: u32) -> Inspect {
-        Inspect {
+    fn rewrote(hour: u32, path: &str, bytes: u64) -> Activity {
+        Activity {
             app: app("a.exe"),
-            pids: vec![(1, 1)],
-            day,
+            written: bytes,
+            rewritten: vec![Rewritten {
+                path: path.into(),
+                size: 1_000,
+                bytes,
+                hour,
+            }],
         }
     }
-    fn engine() -> Engine {
+    fn open(exclusions: Vec<AppKey>) -> Engine {
         Engine::new(
             Store::open(std::path::Path::new(":memory:")).unwrap(),
-            Exclusions::default(),
+            Exclusions(exclusions),
         )
     }
-    fn rewriting() -> Vec<FileEvent> {
-        vec![FileEvent::Write {
-            path: r"C:\ProgramData\Acme\x.json".into(),
-            bytes: GB,
-            end_offset: 1_000,
-        }]
+    fn engine() -> Engine {
+        open(vec![])
+    }
+    fn tick(e: &mut Engine, day: u32, hour: u32, activity: Vec<Activity>) -> usize {
+        e.tick(day, hour, activity, &mut |_| Facts {
+            version: Some("1.2".into()),
+            drive_total: Some(7_000 * GB),
+        })
+    }
+    /// Write this much on this day.
+    fn spike(e: &mut Engine, day: u32, bytes: u64) -> usize {
+        tick(e, day, day * 24, vec![wrote("a.exe", bytes)])
+    }
+    /// Rewrite this much in this hour.
+    fn rewrite_in(e: &mut Engine, hour: u32, path: &str, bytes: u64) -> usize {
+        tick(e, hour / 24, hour, vec![rewrote(hour, path, bytes)])
+    }
+    /// Rewrite steadily for six hours of this day.
+    fn rewrite(e: &mut Engine, day: u32, path: &str) -> usize {
+        (0..6).map(|n| rewrite_in(e, day * 24 + n, path, 400 * MB)).sum()
     }
     fn alerts(e: &mut Engine) -> Vec<Alert> {
         match e.handle(Request::GetAlerts, 10) {
@@ -520,208 +625,407 @@ mod tests {
             other => panic!("{other:?}"),
         }
     }
-    /// Prime, then write `bytes` in one tick.
-    fn spike(e: &mut Engine, bytes: u64) -> Vec<Inspect> {
-        e.tick(10, &[p(1, "a.exe", 0)]);
-        e.tick(10, &[p(1, "a.exe", bytes)])
+    fn answer(e: &mut Engine, request: fn(u64) -> Request, day: u32) {
+        let id = alerts(e)[0].id;
+        assert_eq!(e.handle(request(id), day), Response::Ok);
+        assert!(alerts(e).is_empty());
     }
 
     #[test]
+    fn a_large_total_is_reported_at_once_and_once_a_day() {
+        let mut e = engine();
+        assert_eq!(spike(&mut e, 10, 60 * GB), 1);
+        assert_eq!(spike(&mut e, 10, 60 * GB), 0);
+        let a = alerts(&mut e);
+        assert_eq!((a.len(), a[0].today, a[0].hours), (1, 60 * GB, 0));
+        assert_eq!((a[0].reason, a[0].rewriting), (Some(Reason::DailyCap), false));
+        assert_eq!(a[0].drive_total, Some(7_000 * GB));
+        assert_eq!(spike(&mut e, 11, 60 * GB), 1);
+        assert_eq!(alerts(&mut e).len(), 1, "one waiting alert per program");
+    }
+    #[test]
+    fn steady_rewriting_is_reported_after_six_hours_with_its_files() {
+        let mut e = engine();
+        for n in 0..5 {
+            assert_eq!(rewrite_in(&mut e, 240 + n, FILE, 400 * MB), 0);
+        }
+        assert_eq!(rewrite_in(&mut e, 245, FILE, 400 * MB), 1);
+        let a = &alerts(&mut e)[0];
+        assert_eq!((a.reason, a.rewriting, a.at_least), (None, true, false));
+        assert_eq!((a.rewritten, a.hours), (2_400 * MB, 6));
+        assert_eq!((a.rewrites.len(), a.rewrites[0].path.as_str()), (1, FILE));
+    }
+    #[test]
+    fn a_slow_rewriter_like_the_first_one_found_is_caught_within_a_day() {
+        // Intel's program: about 88 MB every ten minutes, in short evenings of four hours.
+        let mut e = engine();
+        let mut raised = 0;
+        for day in 10..12 {
+            for tick_ in 0..24 {
+                raised += rewrite_in(&mut e, day * 24 + 18 + tick_ / 6, FILE, 88 * MB);
+            }
+        }
+        assert_eq!(raised, 1);
+    }
+    #[test]
+    fn rewriting_never_becomes_normal() {
+        let mut e = engine();
+        for day in 10..40 {
+            assert_eq!(rewrite(&mut e, day, FILE), 1, "day {day}");
+            answer(&mut e, Request::Dismiss, day);
+        }
+    }
+    #[test]
+    fn rewriting_that_starts_after_a_volume_alert_is_reported_too() {
+        let mut e = engine();
+        spike(&mut e, 10, 60 * GB);
+        assert_eq!(rewrite(&mut e, 10, FILE), 1);
+        let a = alerts(&mut e);
+        assert_eq!(
+            (a.len(), a[0].reason, a[0].rewriting),
+            (1, Some(Reason::DailyCap), true)
+        );
+        assert_eq!(a[0].today, 62_400 * MB, "the total is of now");
+    }
+    #[test]
+    fn rewriting_that_stopped_is_not_reported_again() {
+        let mut e = engine();
+        for day in 10..12 {
+            rewrite(&mut e, day, FILE);
+        }
+        answer(&mut e, Request::Dismiss, 11);
+        for hour in 12 * 24..20 * 24 {
+            let little = tick(&mut e, hour / 24, hour, vec![rewrote(hour, FILE, 1_000)]);
+            assert_eq!(little, 0, "{hour}");
+        }
+    }
+    #[test]
+    fn midnight_does_not_repeat_an_alert() {
+        let mut e = engine();
+        let raised: usize = (258..270)
+            .map(|hour| rewrite_in(&mut e, hour, FILE, 400 * MB))
+            .sum();
+        assert_eq!(raised, 1);
+    }
+    #[test]
+    fn a_dismissed_alert_is_not_repeated_by_a_restart() {
+        let disk = Restartable::new("dismissed");
+        let mut e = disk.start();
+        spike(&mut e, 10, 60 * GB);
+        rewrite(&mut e, 10, FILE);
+        answer(&mut e, Request::Dismiss, 10);
+        drop(e);
+        let mut e = disk.start();
+        assert_eq!(spike(&mut e, 10, 1), 0);
+        assert_eq!(rewrite_in(&mut e, 246, FILE, 400 * MB), 0);
+    }
+    #[test]
+    fn after_a_restart_an_alert_waits_until_it_can_name_files() {
+        let disk = Restartable::new("nameless");
+        let mut e = disk.start();
+        rewrite(&mut e, 10, FILE);
+        drop(e);
+        let mut e = disk.start();
+        let before = alerts(&mut e);
+        assert_eq!(spike(&mut e, 11, 1_000), 0);
+        assert_eq!(alerts(&mut e), before);
+        let other = r"C:\Acme\other.db";
+        assert_eq!(rewrite_in(&mut e, 266, other, 40 * MB), 0);
+        assert_eq!(rewrite_in(&mut e, 266, other, 10 * MB), 1);
+        assert_eq!(alerts(&mut e)[0].rewrites[0].path, other);
+    }
+    #[test]
+    fn no_alert_without_files_when_a_snooze_ends_right_after_a_restart() {
+        let disk = Restartable::new("snoozed");
+        let mut e = disk.start();
+        rewrite(&mut e, 10, FILE);
+        answer(&mut e, Request::Snooze, 10);
+        for hour in 400..408 {
+            rewrite_in(&mut e, hour, FILE, 400 * MB);
+        }
+        e.save();
+        drop(e);
+        let mut e = disk.start();
+        assert_eq!(tick(&mut e, 17, 407, vec![wrote("a.exe", MB)]), 0);
+        let more = rewrote(407, FILE, MB);
+        assert_eq!(tick(&mut e, 17, 407, vec![more]), 1);
+    }
+    #[test]
+    fn a_volume_alert_keeps_what_a_waiting_one_said_about_files() {
+        let disk = Restartable::new("takeover");
+        let mut e = disk.start();
+        rewrite(&mut e, 10, FILE);
+        drop(e);
+        let mut e = disk.start();
+        assert_eq!(spike(&mut e, 11, 60 * GB), 1);
+        let a = &alerts(&mut e)[0];
+        assert_eq!((a.day, a.today, a.rewriting), (11, 60 * GB, true));
+        assert_eq!((a.rewrites[0].path.as_str(), a.rewritten), (FILE, 2_400 * MB));
+    }
+    #[test]
+    fn a_rewriting_alert_keeps_the_day_of_a_waiting_volume_alert() {
+        let mut e = engine();
+        spike(&mut e, 10, 60 * GB);
+        rewrite(&mut e, 11, FILE);
+        let a = &alerts(&mut e)[0];
+        assert_eq!((a.day, a.today, a.rewriting), (10, 60 * GB, true));
+        assert_eq!(a.reason, Some(Reason::DailyCap));
+    }
+    #[test]
+    fn a_figure_taken_over_is_still_a_minimum() {
+        let mut e = engine();
+        e.lost_events(240);
+        spike(&mut e, 10, 60 * GB);
+        for hour in 264..294 {
+            rewrite_in(&mut e, hour, FILE, 400 * MB);
+        }
+        let a = &alerts(&mut e)[0];
+        assert_eq!((a.today, a.rewriting, a.at_least), (60 * GB, true, true));
+    }
+    #[test]
+    fn snoozed_days_do_not_become_normal() {
+        let mut e = engine();
+        for day in 1..=7 {
+            spike(&mut e, day, GB / 10);
+        }
+        let mut raised = Vec::new();
+        for day in 8..40 {
+            if spike(&mut e, day, 5 * GB) > 0 {
+                raised.push(day);
+                answer(&mut e, Request::Snooze, day);
+            }
+        }
+        assert_eq!(raised, [8, 15, 22, 29, 36]);
+    }
+    #[test]
+    fn expected_said_after_midnight_is_about_the_day_of_the_alert() {
+        let mut e = engine();
+        spike(&mut e, 10, 60 * GB);
+        spike(&mut e, 10, 20 * GB);
+        spike(&mut e, 11, GB);
+        answer(&mut e, Request::Expected, 11);
+        assert_eq!(
+            spike(&mut e, 12, 230 * GB),
+            0,
+            "three times all 80 GB of that day"
+        );
+    }
+    #[test]
+    fn expected_volume_is_heard_again_at_three_times_on_the_same_day() {
+        let mut e = engine();
+        spike(&mut e, 10, 60 * GB);
+        answer(&mut e, Request::Expected, 10);
+        assert_eq!(spike(&mut e, 10, 119 * GB), 0);
+        assert_eq!(spike(&mut e, 10, GB), 1);
+        assert_eq!(spike(&mut e, 10, GB), 0);
+    }
+    #[test]
+    fn a_day_whose_alert_could_not_be_saved_still_does_not_become_normal() {
+        let disk = Restartable::new("odd");
+        let mut e = disk.start();
+        let sql = |text: &str| {
+            rusqlite::Connection::open(&disk.0)
+                .unwrap()
+                .execute_batch(text)
+                .unwrap();
+        };
+        sql("ALTER TABLE odd RENAME TO away");
+        // Reading the history needs the table too, so only the saving fails.
+        sql("CREATE VIEW odd AS SELECT * FROM away");
+        assert_eq!(spike(&mut e, 10, 60 * GB), 1);
+        assert_eq!(e.take_fault(), Some(Code::Save));
+        sql("DROP VIEW odd; ALTER TABLE away RENAME TO odd");
+        assert!(e.save());
+        assert_eq!(e.history(&app("a.exe"), 11), Some(vec![]));
+    }
+    #[test]
+    fn a_volume_alert_names_only_files_rewritten_a_lot() {
+        let mut e = engine();
+        rewrite_in(&mut e, 240, "little", 99 * MB);
+        rewrite_in(&mut e, 240, "much", 100 * MB);
+        spike(&mut e, 10, 60 * GB);
+        let a = &alerts(&mut e)[0];
+        assert_eq!((a.rewrites.len(), a.rewrites[0].path.as_str()), (1, "much"));
+    }
+    #[test]
+    fn many_files_with_random_names_stay_expected() {
+        let mut e = engine();
+        let mut raised = 0;
+        for hour in 0..96u32 {
+            let files = (0..100u32)
+                .map(|n| {
+                    let name = format!(r"C:\Acme\{:x}.tmp", (hour * 100 + n).wrapping_mul(2_654_435_761));
+                    rewrote(240 + hour, &name, 4 * MB)
+                })
+                .collect();
+            if tick(&mut e, 10 + hour / 24, 240 + hour, files) > 0 {
+                raised += 1;
+                answer(&mut e, Request::Expected, 10 + hour / 24);
+            }
+        }
+        assert_eq!(raised, 1);
+    }
+    #[test]
+    fn lost_events_make_the_figures_minimums() {
+        let mut e = engine();
+        e.lost_events(239);
+        rewrite(&mut e, 10, FILE);
+        assert!(alerts(&mut e)[0].at_least);
+    }
+    #[test]
     fn unreadable_history_is_a_fault_not_a_new_program() {
-        let path = std::env::temp_dir().join(format!("ww-broken-{}.db", std::process::id()));
-        let _ = std::fs::remove_file(&path);
-        let mut e = Engine::new(Store::open(&path).unwrap(), Exclusions::default());
-        rusqlite::Connection::open(&path)
-            .unwrap()
-            .execute_batch("DROP TABLE writes")
-            .unwrap();
-        assert!(spike(&mut e, 60 * GB).is_empty());
+        let disk = Restartable::new("broken");
+        let mut e = disk.start();
+        disk.break_table("writes");
+        assert_eq!(spike(&mut e, 10, 60 * GB), 0);
         assert_eq!(e.take_fault(), Some(Code::History));
-        e.inspected(&job(10), rewriting());
+        assert_eq!(rewrite(&mut e, 10, FILE), 0);
+        assert_eq!(e.take_fault(), Some(Code::History));
         assert!(alerts(&mut e).is_empty());
         e.save();
         assert_eq!(e.take_fault(), Some(Code::Save));
         assert_eq!(e.take_fault(), None);
-        let _ = std::fs::remove_file(&path);
     }
     #[test]
     fn an_alert_stays_when_its_answer_cannot_be_saved() {
-        let disk = Restartable::new("unanswered");
-        let mut e = disk.start();
-        spike(&mut e, 60 * GB);
-        e.inspected(&job(10), vec![]);
-        rusqlite::Connection::open(&disk.0)
-            .unwrap()
-            .execute_batch("DROP TABLE mutes")
-            .unwrap();
-        let id = alerts(&mut e)[0].id;
-        assert!(matches!(e.handle(Request::Expected(id), 10), Response::Error(_)));
-        assert_eq!(alerts(&mut e).len(), 1);
-    }
-    #[test]
-    fn a_dismissal_that_cannot_be_saved_is_not_done() {
-        let disk = Restartable::new("undismissed");
-        let mut e = disk.start();
-        spike(&mut e, 60 * GB);
-        e.inspected(&job(10), vec![]);
-        rusqlite::Connection::open(&disk.0)
-            .unwrap()
-            .execute_batch("DROP TABLE kept")
-            .unwrap();
-        let id = alerts(&mut e)[0].id;
-        assert!(matches!(e.handle(Request::Dismiss(id), 10), Response::Error(_)));
-        assert!(matches!(e.handle(Request::Snooze(id), 10), Response::Error(_)));
-        assert_eq!(alerts(&mut e).len(), 1);
-        let muted = e.store.is_muted(&app("a.exe"), 11, 60 * GB, false).unwrap();
-        assert!(!muted, "nothing is half done");
-    }
-    #[test]
-    fn sharing_after_midnight_counts_the_alert_day_once() {
-        let mut e = engine();
-        let mut total = 0;
-        day_of(&mut e, 1, &mut total, 0);
-        for day in 1..3 {
-            day_of(&mut e, day, &mut total, GB);
+        for (table, request) in [
+            ("expected", Request::Expected as fn(u64) -> Request),
+            ("snoozed", Request::Snooze),
+            ("kept", Request::Dismiss),
+        ] {
+            let disk = Restartable::new("unanswered");
+            let mut e = disk.start();
+            spike(&mut e, 10, 60 * GB);
+            rewrite(&mut e, 10, FILE);
+            disk.break_table(table);
+            let id = alerts(&mut e)[0].id;
+            assert!(matches!(e.handle(request(id), 10), Response::Error(_)), "{table}");
+            assert_eq!(alerts(&mut e).len(), 1);
+            assert!(
+                !e.window.rewritten(&app("a.exe")).is_empty(),
+                "nothing is half done"
+            );
         }
-        day_of(&mut e, 3, &mut total, 60 * GB);
-        e.inspected(&job(3), vec![]);
-        let id = alerts(&mut e)[0].id;
-        let before = e.handle(Request::ShareText(id), 3);
-        e.tick(4, &[p(1, "a.exe", total)]);
-        assert_eq!(e.handle(Request::ShareText(id), 4), before);
     }
     #[test]
-    fn a_dismissed_alert_goes_but_rewriting_is_heard_again() {
+    fn expected_volume_covers_the_rest_of_the_day_but_not_rewriting() {
         let mut e = engine();
-        spike(&mut e, 60 * GB);
-        e.inspected(&job(10), rewriting());
-        let id = alerts(&mut e)[0].id;
-        assert_eq!(e.handle(Request::Dismiss(id), 10), Response::Ok);
-        assert!(alerts(&mut e).is_empty());
-        e.inspected(&job(11), rewriting());
-        assert_eq!(alerts(&mut e).len(), 1);
+        spike(&mut e, 10, 60 * GB);
+        answer(&mut e, Request::Expected, 10);
+        spike(&mut e, 10, 40 * GB);
+        assert_eq!(spike(&mut e, 11, 290 * GB), 0);
+        assert_eq!(spike(&mut e, 12, 301 * GB), 1);
+        answer(&mut e, Request::Dismiss, 12);
+        assert_eq!(rewrite(&mut e, 13, FILE), 1);
     }
     #[test]
-    fn what_was_written_before_start_is_not_counted() {
+    fn expected_rewriting_stays_quiet_until_other_files_are_rewritten() {
         let mut e = engine();
-        assert!(e.tick(10, &[p(1, "a.exe", 900 * GB)]).is_empty());
-        assert!(e.tick(10, &[p(1, "a.exe", 900 * GB)]).is_empty());
-    }
-    #[test]
-    fn suspect_inspected_once_per_day() {
-        let mut e = engine();
-        let first = spike(&mut e, 60 * GB);
-        assert_eq!(
-            first,
-            vec![Inspect {
-                app: app("a.exe"),
-                pids: vec![(1, 1)],
-                day: 10
-            }]
-        );
-        assert!(e.tick(10, &[p(1, "a.exe", 70 * GB)]).is_empty());
-        assert!(!e.tick(11, &[p(1, "a.exe", 140 * GB)]).is_empty());
-    }
-    #[test]
-    fn inspection_raises_one_alert_with_what_it_found() {
-        let mut e = engine();
-        spike(&mut e, 60 * GB);
-        assert!(alerts(&mut e).is_empty());
-        e.inspected(&job(10), rewriting());
-        let a = alerts(&mut e);
-        assert_eq!((a.len(), a[0].today, a[0].rewrites.len()), (1, 60 * GB, 1));
-        assert_eq!(a[0].reason, Some(Reason::DailyCap));
-    }
-    #[test]
-    fn first_run_inspects_heaviest() {
-        let mut e = engine();
-        let names = ["a", "b", "c", "d", "e", "f"];
-        let at = |k: u64| -> Vec<ProcSample> {
-            names
-                .iter()
-                .enumerate()
-                .map(|(i, n)| p(i as u32, n, k * (i as u64 + 1) * 1_000_000))
-                .collect()
-        };
-        for tick in 0..FIRST_RUN_TICKS {
-            assert!(e.tick(10, &at(u64::from(tick))).is_empty());
+        rewrite(&mut e, 10, r"C:\Acme\w-11.db");
+        answer(&mut e, Request::Expected, 10);
+        for day in 11..14 {
+            for hour in 0..24 {
+                assert_eq!(
+                    rewrite_in(&mut e, day * 24 + hour, r"C:\Acme\w-12.db", 500 * MB),
+                    0
+                );
+            }
         }
-        let got: Vec<_> = e.tick(10, &at(100)).into_iter().map(|i| i.app.program).collect();
-        assert_eq!(got, ["f", "e", "d", "c", "b"]);
+        assert_eq!(rewrite(&mut e, 14, r"C:\Acme\cache.db"), 1);
+        assert_eq!(alerts(&mut e)[0].rewrites.len(), 1);
     }
     #[test]
-    fn a_quiet_app_without_rewrites_raises_nothing() {
+    fn snoozing_quiets_a_program_for_a_week() {
         let mut e = engine();
-        e.inspected(&job(10), vec![]);
-        assert!(alerts(&mut e).is_empty());
+        rewrite(&mut e, 10, FILE);
+        answer(&mut e, Request::Snooze, 10);
+        assert_eq!(rewrite(&mut e, 16, FILE), 0);
+        assert_eq!(rewrite(&mut e, 17, FILE), 1);
     }
     #[test]
-    fn excluded_app_alerts_only_on_rewrites() {
-        let mut e = Engine::new(
-            Store::open(std::path::Path::new(":memory:")).unwrap(),
-            Exclusions(vec![app("a.exe")]),
-        );
-        assert!(spike(&mut e, 80 * GB).is_empty());
-        e.inspected(&job(10), vec![]);
-        assert!(alerts(&mut e).is_empty());
-        e.inspected(&job(10), rewriting());
+    fn excluded_programs_are_only_reported_for_rewriting() {
+        let mut e = open(vec![app("a.exe")]);
+        assert_eq!(spike(&mut e, 10, 80 * GB), 0);
+        assert_eq!(rewrite(&mut e, 10, FILE), 1);
         assert_eq!(alerts(&mut e)[0].reason, None);
     }
     #[test]
-    fn quiet_day_saves_nothing_between_events() {
+    fn an_unexplained_day_does_not_become_normal() {
         let mut e = engine();
-        e.tick(10, &[p(1, "a.exe", 0)]);
-        let after_first_install = e.saves();
-        for k in 1..1000 {
-            e.tick(10, &[p(1, "a.exe", k * 1000)]);
+        for day in 1..=7 {
+            spike(&mut e, day, GB / 10);
         }
-        assert_eq!(e.saves(), after_first_install);
+        for day in 8..30 {
+            assert_eq!(spike(&mut e, day, 5 * GB), 1, "day {day}");
+        }
+        assert_eq!(alerts(&mut e)[0].typical, Some(GB / 10));
+    }
+    #[test]
+    fn a_quiet_day_saves_nothing_between_events() {
+        let mut e = engine();
+        spike(&mut e, 10, 0);
+        let before = e.saves();
+        for k in 1..1000 {
+            tick(&mut e, 10, 240 + k / 60, vec![wrote("a.exe", 1000)]);
+        }
+        assert_eq!(e.saves(), before);
     }
     #[test]
     fn day_change_alert_user_action_and_shutdown_each_save() {
         let mut e = engine();
-        spike(&mut e, 60 * GB);
         let mut before = e.saves();
-        e.inspected(&job(10), vec![]);
+        spike(&mut e, 10, 60 * GB);
         assert!(e.saves() > before, "alert");
         before = e.saves();
-        e.handle(Request::Snooze(1), 10);
+        answer(&mut e, Request::Snooze, 10);
         assert!(e.saves() > before, "user action");
         before = e.saves();
         e.save();
         assert!(e.saves() > before, "shutdown");
         before = e.saves();
-        e.tick(11, &[p(1, "a.exe", 60 * GB)]);
+        spike(&mut e, 11, 1);
         assert!(e.saves() > before, "day change");
     }
     #[test]
-    fn totals_carry_across_a_restart() {
-        let dir = std::env::temp_dir().join(format!("ww-engine-{}", std::process::id()));
-        let _ = std::fs::remove_file(&dir);
-        let mut e = Engine::new(Store::open(&dir).unwrap(), Exclusions::default());
-        spike(&mut e, 30 * GB);
+    fn totals_and_rewriting_carry_across_a_restart() {
+        let disk = Restartable::new("carry");
+        let mut e = disk.start();
+        spike(&mut e, 10, 30 * GB);
+        for n in 0..5 {
+            rewrite_in(&mut e, 240 + n, FILE, 400 * MB);
+        }
         e.save();
         drop(e);
-        let mut e = Engine::new(Store::open(&dir).unwrap(), Exclusions::default());
-        assert!(
-            !spike(&mut e, 30 * GB).is_empty(),
-            "30 + 30 GB passes the daily cap"
-        );
-        drop(e); // Windows cannot delete an open file
-        std::fs::remove_file(&dir).unwrap();
+        let mut e = disk.start();
+        assert_eq!(rewrite_in(&mut e, 245, FILE, 400 * MB), 1);
+        assert!(alerts(&mut e)[0].rewriting);
+        assert_eq!(spike(&mut e, 10, 20 * GB), 1, "30 + 20 GB passes the daily cap");
     }
     #[test]
-    fn expected_app_stays_quiet_until_rewriting_starts() {
-        let mut e = engine();
-        spike(&mut e, 60 * GB);
-        e.inspected(&job(10), vec![]);
-        let id = alerts(&mut e)[0].id;
-        e.handle(Request::Expected(id), 10);
-        e.tick(11, &[p(1, "a.exe", 120 * GB)]);
-        e.inspected(&job(11), vec![]);
-        assert!(alerts(&mut e).is_empty());
-        e.inspected(&job(11), rewriting());
-        assert_eq!(alerts(&mut e).len(), 1);
+    fn what_is_expected_survives_a_restart() {
+        let disk = Restartable::new("expected");
+        let mut e = disk.start();
+        rewrite(&mut e, 10, FILE);
+        answer(&mut e, Request::Expected, 10);
+        drop(e);
+        let mut e = disk.start();
+        assert_eq!(rewrite(&mut e, 11, FILE), 0);
+        assert_eq!(e.handle(Request::DeleteHistory, 11), Response::Ok);
+        assert_eq!(rewrite(&mut e, 12, FILE), 1);
+    }
+    #[test]
+    fn a_waiting_alert_is_not_raised_again_by_a_restart() {
+        let disk = Restartable::new("alerts");
+        let mut e = disk.start();
+        rewrite(&mut e, 10, FILE);
+        let before = alerts(&mut e);
+        drop(e);
+        let mut e = disk.start();
+        assert_eq!(rewrite_in(&mut e, 246, FILE, 400 * MB), 0);
+        assert_eq!(alerts(&mut e), before);
+        answer(&mut e, Request::Expected, 10);
+        drop(e);
+        assert!(alerts(&mut disk.start()).is_empty());
     }
     #[test]
     fn bad_index_keeps_previous() {
@@ -733,19 +1037,15 @@ mod tests {
             e.handle(Request::SetIndex("nope".into()), 10),
             Response::Error(_)
         ));
-        assert!(!spike(&mut e, 2 * GB).is_empty(), "community entry still applies");
+        assert_eq!(spike(&mut e, 10, 2 * GB), 1, "community entry still applies");
     }
     #[test]
     fn share_text_has_no_private_parts() {
         let mut e = engine();
-        spike(&mut e, 60 * GB);
-        e.inspected(
-            &job(10),
-            vec![FileEvent::Write {
-                path: r"C:\Users\jsmith\AppData\Local\Acme\jsmith secret.json".into(),
-                bytes: GB,
-                end_offset: 1_000,
-            }],
+        rewrite(
+            &mut e,
+            10,
+            r"C:\Users\jsmith\AppData\Local\Acme\jsmith secret.json",
         );
         let id = alerts(&mut e)[0].id;
         let Response::Text(Some(text)) = e.handle(Request::ShareText(id), 10) else {
@@ -755,66 +1055,60 @@ mod tests {
             !text.to_lowercase().contains("jsmith") && !text.contains("secret"),
             "{text}"
         );
-        assert!(text.contains("%LOCALAPPDATA%"));
+        assert!(text.contains("%LOCALAPPDATA%") && text.contains("1.2"), "{text}");
+    }
+    #[test]
+    fn sharing_after_midnight_counts_the_alert_day_once() {
+        let mut e = engine();
+        for day in 1..3 {
+            spike(&mut e, day, GB);
+        }
+        spike(&mut e, 3, 60 * GB);
+        let id = alerts(&mut e)[0].id;
+        let before = e.handle(Request::ShareText(id), 3);
+        spike(&mut e, 4, 0);
+        assert_eq!(e.handle(Request::ShareText(id), 4), before);
     }
     #[test]
     fn top_writers_are_ordered_by_total() {
         let mut e = engine();
-        e.tick(10, &[p(1, "a.exe", 0), p(2, "b.exe", 0)]);
-        e.tick(10, &[p(1, "a.exe", 5), p(2, "b.exe", 9)]);
+        tick(&mut e, 10, 240, vec![wrote("a.exe", 5), wrote("b.exe", 9)]);
         let Response::Top(top) = e.handle(Request::GetTop, 10) else {
             panic!()
         };
         assert_eq!(top, vec![(app("b.exe"), 9), (app("a.exe"), 5)]);
     }
-    /// One day on which the app writes `bytes`.
-    fn day_of(e: &mut Engine, day: u32, total: &mut u64, bytes: u64) -> Vec<Inspect> {
-        *total += bytes;
-        e.tick(day, &[p(1, "a.exe", *total)])
-    }
     #[test]
     fn an_app_that_rarely_runs_is_not_compared_to_zero() {
         let mut e = engine();
-        let mut total = 0;
-        day_of(&mut e, 1, &mut total, 0);
-        day_of(&mut e, 1, &mut total, 3 * GB);
+        spike(&mut e, 1, 3 * GB);
         for day in 2..20 {
-            e.tick(day, &[]);
+            tick(&mut e, day, day * 24, vec![]);
             e.save();
         }
-        assert!(day_of(&mut e, 20, &mut total, 3 * GB).is_empty());
+        assert_eq!(spike(&mut e, 20, 3 * GB), 0);
     }
     #[test]
     fn typical_waits_for_seven_days_of_the_app() {
         let mut e = engine();
-        let mut total = 0;
-        day_of(&mut e, 1, &mut total, 0);
         for day in 1..4 {
-            day_of(&mut e, day, &mut total, GB / 10);
+            spike(&mut e, day, GB / 10);
         }
-        day_of(&mut e, 4, &mut total, 60 * GB);
-        e.inspected(&job(4), vec![]);
+        spike(&mut e, 4, 60 * GB);
         assert_eq!(alerts(&mut e)[0].typical, None);
     }
     #[test]
     fn alert_ids_do_not_repeat_after_a_restart() {
         let mut e = engine();
         e.start_ids_at(5_000);
-        spike(&mut e, 60 * GB);
-        e.inspected(&job(10), vec![]);
+        spike(&mut e, 10, 60 * GB);
         assert_eq!(alerts(&mut e)[0].id, 5_000);
     }
     #[test]
     fn alerts_hide_other_users_paths() {
         let mut e = engine();
         e.set_profile(Some(r"C:\Users\me".into()));
-        spike(&mut e, 60 * GB);
-        let theirs = FileEvent::Write {
-            path: r"C:\Users\them\secret\x.db".into(),
-            bytes: GB,
-            end_offset: 9,
-        };
-        e.inspected(&job(10), vec![theirs]);
+        rewrite(&mut e, 10, r"C:\Users\them\secret\x.db");
         assert_eq!(
             alerts(&mut e)[0].rewrites[0].path,
             r"C:\Users\(another user)\x.db"
@@ -822,56 +1116,20 @@ mod tests {
     }
     #[test]
     fn a_user_can_exclude_a_program_and_take_back_a_default() {
-        let mut e = Engine::new(
-            Store::open(std::path::Path::new(":memory:")).unwrap(),
-            Exclusions(vec![app("steam.exe")]),
-        );
-        let change = Request::SetExclusions {
-            add: vec![app("a.exe")],
-            remove: vec![app("steam.exe")],
+        let mut e = open(vec![app("steam.exe")]);
+        let change = |add: &str, remove: &str| Request::SetExclusions {
+            add: vec![app(add)],
+            remove: vec![app(remove)],
         };
-        assert_eq!(e.handle(change, 10), Response::Ok);
-        let Response::Apps(now) = e.handle(Request::GetExclusions, 10) else {
-            panic!()
-        };
-        assert_eq!(now, vec![app("a.exe")]);
-        assert!(spike(&mut e, 80 * GB).is_empty());
-    }
-    #[test]
-    fn exclusion_changes_are_not_cumulative() {
-        let mut e = engine();
-        e.handle(
-            Request::SetExclusions {
-                add: vec![app("a.exe")],
-                remove: vec![],
-            },
-            10,
+        assert_eq!(e.handle(change("a.exe", "steam.exe"), 10), Response::Ok);
+        assert_eq!(
+            e.handle(Request::GetExclusions, 10),
+            Response::Apps(vec![app("a.exe")])
         );
-        e.handle(
-            Request::SetExclusions {
-                add: vec![],
-                remove: vec![],
-            },
-            10,
-        );
-        assert!(!spike(&mut e, 80 * GB).is_empty());
-    }
-    #[test]
-    fn alerts_carry_the_drive_total() {
-        let mut e = engine();
-        e.set_drive_total(Some(7_000 * GB));
-        spike(&mut e, 60 * GB);
-        e.inspected(&job(10), vec![]);
-        assert_eq!(alerts(&mut e)[0].drive_total, Some(7_000 * GB));
-    }
-    #[test]
-    fn a_trace_that_ends_after_midnight_is_judged_by_its_own_day() {
-        let mut e = engine();
-        let jobs = spike(&mut e, 60 * GB);
-        e.tick(11, &[p(1, "a.exe", 60 * GB)]);
-        e.inspected(&jobs[0], vec![]);
-        let a = alerts(&mut e);
-        assert_eq!((a[0].today, a[0].reason), (60 * GB, Some(Reason::DailyCap)));
+        assert_eq!(spike(&mut e, 10, 80 * GB), 0);
+        // Each change replaces the last.
+        e.handle(change("b.exe", "steam.exe"), 10);
+        assert_eq!(spike(&mut e, 10, 1), 1);
     }
     /// An engine on a file, so it can be started again.
     struct Restartable(std::path::PathBuf);
@@ -884,6 +1142,12 @@ mod tests {
         fn start(&self) -> Engine {
             Engine::new(Store::open(&self.0).unwrap(), Exclusions(vec![app("steam.exe")]))
         }
+        fn break_table(&self, name: &str) {
+            rusqlite::Connection::open(&self.0)
+                .unwrap()
+                .execute_batch(&format!("DROP TABLE {name}"))
+                .unwrap();
+        }
     }
     impl Drop for Restartable {
         fn drop(&mut self) {
@@ -891,43 +1155,27 @@ mod tests {
         }
     }
     #[test]
-    fn unanswered_alerts_survive_a_restart_and_answered_ones_do_not_return() {
-        let disk = Restartable::new("alerts");
-        let mut e = disk.start();
-        spike(&mut e, 60 * GB);
-        e.inspected(&job(10), rewriting());
-        let before = alerts(&mut e);
-        drop(e);
-        let mut e = disk.start();
-        assert_eq!(alerts(&mut e), before);
-        e.handle(Request::Expected(before[0].id), 10);
-        drop(e);
-        let mut e = disk.start();
-        assert!(alerts(&mut e).is_empty());
-    }
-    #[test]
-    fn deleting_history_deletes_kept_alerts() {
+    fn deleting_history_leaves_no_path_behind() {
         let disk = Restartable::new("delete");
         let mut e = disk.start();
-        spike(&mut e, 60 * GB);
-        e.inspected(&job(10), rewriting());
-        e.handle(Request::DeleteHistory, 10);
+        rewrite(&mut e, 10, FILE);
+        answer(&mut e, Request::Expected, 10);
+        rewrite(&mut e, 11, r"C:\Acme\y.json");
+        e.handle(Request::DeleteHistory, 11);
         drop(e);
         assert!(alerts(&mut disk.start()).is_empty());
         let file = std::fs::read(&disk.0).unwrap();
-        assert!(
-            !file.windows(6).any(|w| w == b"x.json"),
-            "no path left in the file"
-        );
+        for name in [b"x.json", b"y.json"] {
+            assert!(!file.windows(6).any(|w| w == name));
+        }
     }
     #[test]
     fn alerts_are_kept_as_long_as_history() {
         let mut e = engine();
-        spike(&mut e, 60 * GB);
-        e.inspected(&job(10), vec![]);
-        e.tick(100, &[]);
+        spike(&mut e, 10, 60 * GB);
+        tick(&mut e, 100, 2_400, vec![]);
         assert_eq!(alerts(&mut e).len(), 1);
-        e.tick(101, &[]);
+        tick(&mut e, 101, 2_424, vec![]);
         assert!(alerts(&mut e).is_empty());
     }
     #[test]
@@ -965,13 +1213,13 @@ mod tests {
     #[test]
     fn an_alert_lists_only_the_worst_files() {
         let mut e = engine();
-        let many = (0..500).map(|n| FileEvent::Write {
-            path: format!("{n}"),
-            bytes: GB + n,
-            end_offset: 1,
-        });
-        e.inspected(&job(10), many.collect());
+        for hour in 0..6 {
+            let files = (0..100)
+                .map(|n| rewrote(240 + hour, &format!("f{n}"), 4 * MB + n))
+                .collect();
+            tick(&mut e, 10, 240 + hour, files);
+        }
         let a = alerts(&mut e);
-        assert_eq!((a[0].rewrites.len(), a[0].rewrites[0].path.as_str()), (20, "499"));
+        assert_eq!((a[0].rewrites.len(), a[0].rewrites[0].path.as_str()), (20, "f99"));
     }
 }

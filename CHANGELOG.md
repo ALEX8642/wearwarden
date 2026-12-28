@@ -1,6 +1,11 @@
 # Changelog
 
 ## Unreleased (0.1.0)
+- Watches every file write instead of taking short looks, so slow, steady rewriting is caught within a day of
+  use. Network traffic no longer counts, so totals are lower than before.
+- Rewriting never becomes normal by going on for long. "This is expected" covers those files at that rate.
+- Updating from an earlier alpha starts the totals again and drops open alerts and "expected" answers, as they
+  counted something else. Snoozes and settings stay.
 - Per-program write totals with alerts for unusual volume and repeated rewriting.
 - About window with the exact build, and a heartbeat.
 - One look for every window, alert buttons that explain themselves, top writers as bars, and a

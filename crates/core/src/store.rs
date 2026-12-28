@@ -4,6 +4,8 @@ use std::path::Path;
 
 pub const KEEP_DAYS: u32 = 90;
 const REALERT_MULTIPLE: u64 = 3;
+/// Keeps three times what is expected within what SQLite can hold.
+const MOST_EXPECTED: u64 = i64::MAX as u64 / REALERT_MULTIPLE;
 
 /// Local history. Days count from 1970 in local time. Unsigned apps have publisher ''.
 pub struct Store(Connection);
@@ -18,22 +20,33 @@ fn int(bytes: u64) -> i64 {
 
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
-        let db = Connection::open(path)?;
-        db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS days(day INTEGER PRIMARY KEY);
-             CREATE TABLE IF NOT EXISTS writes(publisher TEXT, program TEXT, day INTEGER, bytes INTEGER,
-                 PRIMARY KEY(publisher, program, day));
-             CREATE TABLE IF NOT EXISTS mutes(publisher TEXT, program TEXT, accepted INTEGER,
-                 until_day INTEGER, rewriting INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(publisher, program));
-             CREATE TABLE IF NOT EXISTS flags(name TEXT PRIMARY KEY);
-             CREATE TABLE IF NOT EXISTS kept(name TEXT PRIMARY KEY, value TEXT NOT NULL);",
-        )?;
-        Ok(Self(db))
+        let store = Self(Connection::open(path)?);
+        let version: u32 = store.0.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version == 0 {
+            store.atomically(Self::set_up)?;
+        }
+        Ok(store)
     }
 
-    pub fn mark_running(&self, day: u32) -> Result<()> {
-        self.0.execute("INSERT OR IGNORE INTO days VALUES(?1)", [day])?;
-        Ok(())
+    /// Make the tables, or take over those of the first alphas. They counted network traffic too, so
+    /// their totals, and the alerts and answers that came of them, are not comparable.
+    fn set_up(&self) -> Result<()> {
+        self.0.execute_batch(
+            "DROP TABLE IF EXISTS writes; DROP TABLE IF EXISTS days; DROP TABLE IF EXISTS flags;
+             CREATE TABLE writes(publisher TEXT, program TEXT, day INTEGER, bytes INTEGER,
+                 PRIMARY KEY(publisher, program, day));
+             CREATE TABLE expected(publisher TEXT, program TEXT, day INTEGER, answered INTEGER, bytes INTEGER,
+                 PRIMARY KEY(publisher, program));
+             CREATE TABLE odd(publisher TEXT, program TEXT, day INTEGER, PRIMARY KEY(publisher, program, day));
+             CREATE TABLE snoozed(publisher TEXT, program TEXT, until_day INTEGER,
+                 PRIMARY KEY(publisher, program));
+             CREATE TABLE IF NOT EXISTS mutes(publisher TEXT, program TEXT, until_day INTEGER);
+             INSERT INTO snoozed SELECT publisher, program, until_day FROM mutes WHERE until_day > 0;
+             DROP TABLE mutes;
+             CREATE TABLE IF NOT EXISTS kept(name TEXT PRIMARY KEY, value TEXT NOT NULL);
+             DELETE FROM kept WHERE name = 'alerts';
+             PRAGMA user_version = 1;",
+        )
     }
 
     /// Run several writes as one transaction.
@@ -53,11 +66,13 @@ impl Store {
         Ok(())
     }
 
-    /// Daily totals before `before`, for the days on which the app wrote anything.
+    /// Daily totals before `before`, for the days on which the app wrote anything and raised no
+    /// alert that is still unexplained.
     pub fn history(&self, app: &AppKey, before: u32) -> Result<Vec<u64>> {
         let mut query = self.0.prepare(
             "SELECT bytes FROM writes
              WHERE publisher = ?1 AND program = ?2 AND day < ?3 AND bytes > 0
+                 AND day NOT IN (SELECT day FROM odd WHERE publisher = ?1 AND program = ?2)
              ORDER BY day",
         )?;
         let rows = query.query_map(params![publisher(app), app.program, before], |r| {
@@ -68,16 +83,16 @@ impl Store {
 
     pub fn prune(&self, today: u32) -> Result<()> {
         let oldest = today.saturating_sub(KEEP_DAYS);
-        self.0.execute("DELETE FROM days WHERE day < ?1", [oldest])?;
         self.0.execute("DELETE FROM writes WHERE day < ?1", [oldest])?;
+        self.0.execute("DELETE FROM odd WHERE day < ?1", [oldest])?;
         Ok(())
     }
 
     pub fn delete_all(&self) -> Result<()> {
         // VACUUM so deleted paths and names do not linger in the file.
         self.0.execute_batch(
-            "DELETE FROM days; DELETE FROM writes; DELETE FROM mutes;
-                 DELETE FROM kept WHERE name = 'alerts'; VACUUM;",
+            "DELETE FROM writes; DELETE FROM snoozed; DELETE FROM expected; DELETE FROM odd;
+             DELETE FROM kept WHERE name IN ('alerts', 'rewriting', 'expected_files', 'raised'); VACUUM;",
         )
     }
 
@@ -96,40 +111,72 @@ impl Store {
             .optional()
     }
 
-    pub fn set_expected(&self, app: &AppKey, accepted: u64, rewriting: bool) -> Result<()> {
+    /// This day's writing was not normal for the app, unless the user says so.
+    pub fn mark_odd(&self, app: &AppKey, day: u32) -> Result<()> {
         self.0.execute(
-            "INSERT INTO mutes VALUES(?1, ?2, ?3, 0, ?4)
-             ON CONFLICT(publisher, program) DO UPDATE SET accepted = excluded.accepted,
-                 rewriting = excluded.rewriting",
-            params![publisher(app), app.program, int(accepted), rewriting],
+            "INSERT OR IGNORE INTO odd VALUES(?1, ?2, ?3)",
+            params![publisher(app), app.program, day],
         )?;
         Ok(())
     }
 
+    /// The user expects the app to write what it wrote on `day`: `bytes` when they answered, and the
+    /// rest of that day too.
+    pub fn set_expected(&self, app: &AppKey, day: u32, bytes: u64) -> Result<()> {
+        let bytes = int(bytes.min(MOST_EXPECTED));
+        self.0.execute(
+            "INSERT OR REPLACE INTO expected VALUES(?1, ?2, ?3, ?4, ?4)",
+            params![publisher(app), app.program, day, bytes],
+        )?;
+        self.0.execute(
+            "DELETE FROM odd WHERE publisher = ?1 AND program = ?2 AND day = ?3",
+            params![publisher(app), app.program, day],
+        )?;
+        self.settle_expected()
+    }
+
+    /// Raise what is expected to the totals of the days the user answered on, within reason.
+    pub fn settle_expected(&self) -> Result<()> {
+        self.0.execute(
+            "UPDATE expected SET bytes = MIN(w.bytes, answered * ?1) FROM writes AS w
+             WHERE w.publisher = expected.publisher AND w.program = expected.program
+                 AND w.day = expected.day AND w.bytes > expected.bytes",
+            [int(REALERT_MULTIPLE)],
+        )?;
+        Ok(())
+    }
+
+    /// Whether the user expects the app to write `today` bytes on `day`.
+    pub fn is_expected(&self, app: &AppKey, day: u32, today: u64) -> Result<bool> {
+        let bytes: Option<i64> = self
+            .0
+            .query_row(
+                "SELECT IIF(day = ?3, answered, bytes) FROM expected WHERE publisher = ?1 AND program = ?2",
+                params![publisher(app), app.program, day],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(bytes.is_some_and(|b| today < (b.max(0) as u64).saturating_mul(REALERT_MULTIPLE)))
+    }
+
     pub fn snooze(&self, app: &AppKey, until_day: u32) -> Result<()> {
         self.0.execute(
-            "INSERT INTO mutes VALUES(?1, ?2, 0, ?3, 0)
-             ON CONFLICT(publisher, program) DO UPDATE SET until_day = excluded.until_day",
+            "INSERT OR REPLACE INTO snoozed VALUES(?1, ?2, ?3)",
             params![publisher(app), app.program, until_day],
         )?;
         Ok(())
     }
 
-    /// Whether alerts for this app are quiet on `day` at `today` bytes. Rewriting that was not
-    /// there when the user said "Expected" is heard again.
-    pub fn is_muted(&self, app: &AppKey, day: u32, today: u64, rewriting: bool) -> Result<bool> {
-        let row: Option<(i64, u32, bool)> = self
+    pub fn is_snoozed(&self, app: &AppKey, day: u32) -> Result<bool> {
+        let until: Option<u32> = self
             .0
             .query_row(
-                "SELECT accepted, until_day, rewriting FROM mutes WHERE publisher = ?1 AND program = ?2",
+                "SELECT until_day FROM snoozed WHERE publisher = ?1 AND program = ?2",
                 params![publisher(app), app.program],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| r.get(0),
             )
             .optional()?;
-        Ok(row.is_some_and(|(accepted, until, accepted_rewriting)| {
-            let within = today < (accepted.max(0) as u64).saturating_mul(REALERT_MULTIPLE);
-            day < until || (within && (!rewriting || accepted_rewriting))
-        }))
+        Ok(until.is_some_and(|until| day < until))
     }
 
     pub fn day_total(&self, app: &AppKey, day: u32) -> Result<u64> {
@@ -159,19 +206,6 @@ impl Store {
         })?;
         rows.collect()
     }
-
-    pub fn has_flag(&self, name: &str) -> Result<bool> {
-        let found: Option<u8> = self
-            .0
-            .query_row("SELECT 1 FROM flags WHERE name = ?1", [name], |r| r.get(0))
-            .optional()?;
-        Ok(found.is_some())
-    }
-
-    pub fn set_flag(&self, name: &str) -> Result<()> {
-        self.0.execute("INSERT OR IGNORE INTO flags VALUES(?1)", [name])?;
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -188,7 +222,6 @@ mod tests {
         Store::open(std::path::Path::new(":memory:")).unwrap()
     }
     fn run(s: &Store, day: u32, bytes: Option<u64>) {
-        s.mark_running(day).unwrap();
         if let Some(b) = bytes {
             s.add_day(&app(), day, b).unwrap();
         }
@@ -231,31 +264,100 @@ mod tests {
     fn delete_all_empties() {
         let s = store();
         run(&s, 1, Some(5));
-        s.set_expected(&app(), 10, false).unwrap();
+        s.set_expected(&app(), 1, 10).unwrap();
+        s.mark_odd(&app(), 1).unwrap();
         s.delete_all().unwrap();
         assert!(s.history(&app(), 2).unwrap().is_empty());
-        assert!(!s.is_muted(&app(), 2, 1, false).unwrap());
+        assert!(!s.is_expected(&app(), 2, 1).unwrap());
+        run(&s, 1, Some(5));
+        assert_eq!(s.history(&app(), 2).unwrap(), [5]);
     }
     #[test]
-    fn expected_realerts_at_three_times() {
+    fn expected_is_the_whole_day_and_realerts_at_three_times() {
         let s = store();
-        s.set_expected(&app(), 10, false).unwrap();
-        assert!(s.is_muted(&app(), 1, 29, false).unwrap());
-        assert!(!s.is_muted(&app(), 1, 30, false).unwrap());
+        run(&s, 1, Some(10));
+        s.set_expected(&app(), 1, 10).unwrap();
+        assert!(s.is_expected(&app(), 1, 29).unwrap());
+        assert!(
+            !s.is_expected(&app(), 1, 30).unwrap(),
+            "the same day has a limit too"
+        );
+        run(&s, 1, Some(10));
+        s.settle_expected().unwrap();
+        assert!(s.is_expected(&app(), 2, 59).unwrap());
+        assert!(!s.is_expected(&app(), 2, 60).unwrap());
+    }
+    #[test]
+    fn a_runaway_day_does_not_become_what_is_expected() {
+        let s = store();
+        run(&s, 1, Some(10));
+        s.set_expected(&app(), 1, 10).unwrap();
+        for _ in 0..3 {
+            run(&s, 1, Some(900));
+            s.settle_expected().unwrap();
+        }
+        assert!(s.is_expected(&app(), 2, 89).unwrap());
+        assert!(!s.is_expected(&app(), 2, 90).unwrap());
+        run(&s, 1, Some(u64::MAX));
+        s.set_expected(&app(), 1, u64::MAX).unwrap();
+        s.settle_expected().unwrap();
+        assert!(s.is_expected(&app(), 2, 1).unwrap());
+    }
+    #[test]
+    fn a_day_with_an_unexplained_alert_is_not_normal() {
+        let s = store();
+        run(&s, 1, Some(5));
+        run(&s, 2, Some(900));
+        s.mark_odd(&app(), 2).unwrap();
+        assert_eq!(s.history(&app(), 3).unwrap(), [5]);
+        s.set_expected(&app(), 2, 900).unwrap();
+        assert_eq!(s.history(&app(), 3).unwrap(), [5, 900]);
+    }
+    #[test]
+    fn an_old_database_keeps_only_what_still_means_the_same() {
+        let path = std::env::temp_dir().join(format!("ww-old-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE days(day INTEGER PRIMARY KEY);
+                 CREATE TABLE writes(publisher TEXT, program TEXT, day INTEGER, bytes INTEGER,
+                     PRIMARY KEY(publisher, program, day));
+                 CREATE TABLE mutes(publisher TEXT, program TEXT, accepted INTEGER, until_day INTEGER,
+                     rewriting INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(publisher, program));
+                 CREATE TABLE flags(name TEXT PRIMARY KEY);
+                 CREATE TABLE kept(name TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 INSERT INTO writes VALUES('', 'a.exe', 1, 5);
+                 INSERT INTO mutes VALUES('', 'a.exe', 0, 8, 0), ('', 'b.exe', 99, NULL, 1);
+                 INSERT INTO kept VALUES('alerts', '[]'), ('sensitivity', '1');",
+            )
+            .unwrap();
+        for _ in 0..2 {
+            let s = Store::open(&path).unwrap();
+            assert!(s.history(&app(), 2).unwrap().is_empty());
+            assert!(s.is_snoozed(&app(), 7).unwrap());
+            assert_eq!(s.kept("alerts").unwrap(), None);
+            assert_eq!(s.kept("sensitivity").unwrap().as_deref(), Some("1"));
+            run(&s, 5, Some(7));
+        }
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.history(&app(), 6).unwrap(), [14], "later starts drop nothing");
+        drop(s);
+        std::fs::remove_file(&path).unwrap();
+    }
+    #[test]
+    fn odd_days_are_pruned_with_the_rest() {
+        let s = store();
+        s.mark_odd(&app(), 1).unwrap();
+        s.prune(100).unwrap();
+        run(&s, 1, Some(5));
+        assert_eq!(s.history(&app(), 101).unwrap(), [5]);
     }
     #[test]
     fn snooze_expires() {
         let s = store();
         s.snooze(&app(), 8).unwrap();
-        assert!(s.is_muted(&app(), 7, u64::MAX, false).unwrap());
-        assert!(!s.is_muted(&app(), 8, 1, false).unwrap());
-    }
-    #[test]
-    fn new_rewriting_is_heard_despite_expected() {
-        let s = store();
-        s.set_expected(&app(), 10, false).unwrap();
-        assert!(!s.is_muted(&app(), 1, 10, true).unwrap());
-        s.set_expected(&app(), 10, true).unwrap();
-        assert!(s.is_muted(&app(), 1, 10, true).unwrap());
+        assert!(s.is_snoozed(&app(), 7).unwrap());
+        assert!(!s.is_snoozed(&app(), 8).unwrap());
     }
 }

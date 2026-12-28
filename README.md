@@ -9,12 +9,13 @@ Warns when a program is silently wasting SSD writes on Windows.
 
 ## What it does
 
-Watches how much each program writes, learns what is normal for it, and speaks up when it is far
-above that or rewriting the same files over and over. When something looks off it traces that
-program's file writes for up to 10 minutes to see which files.
+Watches every file write and adds it up per program. It speaks up when a program
+- **keeps saving the same files again and again**: at least 2 GB in the last 24 hours the PC was on, with 50 MB
+  or more in at least 6 of them. However long it has gone on, that never counts as normal; or
+- **writes far more than it usually does** in a day.
 
 <p>
-<img src="docs/images/alert.png" width="330" alt="An alert with sample data: overlay.exe wrote 61.4 GB today, with the files it kept rewriting and buttons to mark it expected, snooze, ignore or share">
+<img src="docs/images/alert.png" width="330" alt="An alert with sample data: overlay.exe keeps saving the same files again and again, with the files and buttons to mark it expected, snooze or share">
 <img src="docs/images/top-writers.png" width="400" alt="Top writers with sample data: programs listed by how much they wrote in the last 7 days">
 </p>
 
@@ -28,12 +29,14 @@ publisher. The SHA-256 of each installer is on its release page; compare it with
 `Get-FileHash` in PowerShell, or build it yourself. Alphas are not announced in the app, so check
 the releases page for new ones.
 
-The first days are quiet while it learns. Uninstall it from Windows Settings like any other program.
+It takes at least 6 hours of use to notice rewriting, and a week to learn what is a normal amount. Uninstall it from Windows Settings like any other program.
 
 ## What it records, and what leaves your PC
 
-- Daily write totals per program, kept 90 days, readable only by admins. Alerts you
-  have not answered are kept there too, with the paths of the files they name. File contents are never read.
+- Daily write totals per program, kept 90 days, and how much it rewrote in each of the last 24 hours of
+  use. Only admins can read them. Alerts you have not answered are kept there too, with the paths of the
+  files they name, and so are the files you marked as expected. To name files, the service sees the path of
+  every file that is opened, and keeps the rest in memory only. File contents are never read.
 - The community list and update check are downloads you can turn off.
 - Error reports are the only thing the app sends itself. Automatic ones are off unless you say yes,
   and hold the error code, where in WearWarden's code it happened, the app version, your Windows
@@ -62,16 +65,21 @@ Releases are not code-signed yet. The plan is free code signing provided by
 ## Limits
 
 What it misses today:
-- A program that has written too much since the day you installed WearWarden looks normal to it,
-  unless it is caught rewriting files.
-- Rewriting below roughly 14 GB a day is usually not flagged. Watching every write, cheaply, is the
-  next big change; see the [roadmap](ROADMAP.md).
+- Rewriting below 2 GB in a day of use, or in bursts of less than 6 hours.
+- A file written fewer than 20 times over in those 24 hours. A large file rewritten 15 times is not noticed,
+  and the count starts again when the service does.
+- A file that is emptied and then added to, over and over.
+- A program that has written too much since the day you installed WearWarden looks normal to it, if it
+  writes new files rather than the same ones.
 - In its first week, volume alone alerts only above 50 GB in a day.
 
 How it measures:
-- The write totals Windows reports include network and device I/O, so a number is not SSD wear.
-- Writes made only through memory mapping are not seen by the trace.
-- A burst shorter than a minute or two may be noticed but not traced to files.
+- It counts what programs write to files. What reaches the SSD differs: Windows can merge writes, and
+  the drive adds its own.
+- Writes made only through memory mapping, by Windows itself, or while the PC sleeps are not seen.
+- Files whose name cannot be found, such as some opened before the service started, are left out.
+- When Windows drops events, figures in alerts are shown as "at least".
+- Log files that replace each other count as the same file.
 - Unsigned programs cannot be shared or excluded.
 - The drive's lifetime write counter is read from NVMe system drives only.
 

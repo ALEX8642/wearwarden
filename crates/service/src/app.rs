@@ -1,6 +1,9 @@
 //! Wires the engine to Windows: one thread owns the engine and hears from a timer, the pipe,
 //! the tracer and the service manager.
-use crate::{config, defaults, drive_win, pipe, prepare, sample_win, secure, signer, trace};
+use crate::{
+    config, defaults, drive_win, pipe, prepare, secure, signer,
+    trace::{self, Power, Watch},
+};
 use std::{
     collections::HashMap,
     ffi::OsString,
@@ -15,11 +18,12 @@ use std::{
 use wearwarden_core::{
     day::day_number,
     diag::Code,
-    engine::{Engine, Inspect},
+    engine::{Activity, Engine, Facts},
     guard::is_local_file_path,
+    meter::Drained,
     protocol::{Request, Response, Status},
     recorder,
-    rewrite::FileEvent,
+    sample::AppKey,
     store::Store,
     update::verify_update,
 };
@@ -40,7 +44,6 @@ const SERVICE: &str = "WearWarden";
 pub enum Message {
     Tick,
     Request(Request, mpsc::Sender<Response>),
-    Inspected(Inspect, Vec<FileEvent>),
     Save,
     Stop,
 }
@@ -48,7 +51,6 @@ pub enum Message {
 struct Options {
     data: PathBuf,
     tick: Duration,
-    inspect: Duration,
     user_sid: Option<String>,
 }
 
@@ -59,7 +61,6 @@ fn options(args: &[String]) -> Options {
     Options {
         data: value("--data").map_or_else(config::data_dir, PathBuf::from),
         tick: seconds("--tick", 60),
-        inspect: seconds("--inspect-seconds", 600),
         user_sid: value("--user-sid").cloned(),
     }
 }
@@ -80,7 +81,8 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         }
         Some("--console") => {
             let (tx, rx) = mpsc::channel();
-            engine_loop(options(&args), tx, rx)
+            let (_awake, power) = mpsc::channel();
+            engine_loop(options(&args), tx, rx, power)
         }
         _ => service_dispatcher::start(SERVICE, ffi_main).map_err(|e| e.to_string()),
     }
@@ -90,6 +92,7 @@ define_windows_service!(ffi_main, service_main);
 
 fn service_main(_: Vec<OsString>) {
     let (tx, rx) = mpsc::channel();
+    let (sleep, power) = mpsc::channel();
     let control = tx.clone();
     static STATUS: OnceLock<service_control_handler::ServiceStatusHandle> = OnceLock::new();
     let handler = move |event| match event {
@@ -100,7 +103,12 @@ fn service_main(_: Vec<OsString>) {
         }
         // Sleep and hibernate only: battery and charger changes are frequent.
         ServiceControl::PowerEvent(PowerEventParam::Suspend) => {
+            let _ = sleep.send(Power::Suspend);
             let _ = control.send(Message::Save);
+            ServiceControlHandlerResult::NoError
+        }
+        ServiceControl::PowerEvent(PowerEventParam::ResumeAutomatic | PowerEventParam::ResumeSuspend) => {
+            let _ = sleep.send(Power::Resume);
             ServiceControlHandlerResult::NoError
         }
         _ => ServiceControlHandlerResult::NotImplemented,
@@ -123,7 +131,7 @@ fn service_main(_: Vec<OsString>) {
     let accept =
         ServiceControlAccept::STOP | ServiceControlAccept::PRESHUTDOWN | ServiceControlAccept::POWER_EVENT;
     report(ServiceState::Running, accept, 0);
-    let result = engine_loop(options(&[]), tx, rx);
+    let result = engine_loop(options(&[]), tx, rx, power);
     report(
         ServiceState::Stopped,
         ServiceControlAccept::empty(),
@@ -137,17 +145,76 @@ fn today() -> u32 {
     day_number(now.wYear.into(), now.wMonth.into(), now.wDay.into())
 }
 
+/// Installers and updates run from a new path each time.
+const MOST_PROGRAMS: usize = 2_000;
+/// Checking a signature reads the whole file, while everything else waits.
+const LARGEST_PROGRAM: u64 = 500_000_000;
+
 /// Signature checks are slow, so each file is checked once until it changes.
 #[derive(Default)]
 struct Publishers(HashMap<(PathBuf, Option<SystemTime>), Option<String>>);
 
 impl Publishers {
     fn of(&mut self, path: &Path) -> Option<String> {
-        let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        if self.0.len() >= MOST_PROGRAMS {
+            self.0.clear();
+        }
+        // Never reach out to a network share, or whatever else a path can lead to.
+        if !path.to_str().is_some_and(is_local_file_path) {
+            return None;
+        }
+        let file = std::fs::metadata(path).ok()?;
+        if file.len() > LARGEST_PROGRAM {
+            return None;
+        }
         self.0
-            .entry((path.to_path_buf(), modified))
+            .entry((path.to_path_buf(), file.modified().ok()))
             .or_insert_with(|| signer::publisher(path))
             .clone()
+    }
+}
+
+/// Programs by who made them, with the path of each.
+fn activity(drained: Vec<Drained>, publishers: &mut Publishers) -> (Vec<Activity>, HashMap<AppKey, PathBuf>) {
+    let mut paths = HashMap::new();
+    let activity = drained
+        .into_iter()
+        .filter_map(|d| {
+            let path = PathBuf::from(&*d.program);
+            let app = AppKey {
+                publisher: publishers.of(&path),
+                program: path.file_name()?.to_string_lossy().to_lowercase(),
+            };
+            paths.insert(app.clone(), path);
+            Some(Activity {
+                app,
+                written: d.written,
+                rewritten: d.rewritten,
+            })
+        })
+        .collect();
+    (activity, paths)
+}
+
+/// Take what was written since the last time to the engine.
+fn tick(watch: &Watch, engine: &mut Engine, publishers: &mut Publishers) {
+    let (drained, lost) = watch.drain(engine.since());
+    recorder::debug("programs that wrote", drained.len() as u64);
+    let hour = trace::hour();
+    if lost {
+        engine.lost_events(hour);
+    }
+    let (activity, paths) = activity(drained, publishers);
+    let raised = engine.tick(today(), hour, activity, &mut |app| Facts {
+        version: paths
+            .get(app)
+            .filter(|path| path.to_str().is_some_and(is_local_file_path))
+            .and_then(|path| signer::version(path)),
+        drive_total: drive_win::system_drive_written(),
+    });
+    if raised > 0 {
+        println!("{raised} new alerts");
+        recorder::debug("alerts raised", raised as u64);
     }
 }
 
@@ -155,6 +222,7 @@ fn engine_loop(
     options: Options,
     tx: mpsc::Sender<Message>,
     rx: mpsc::Receiver<Message>,
+    power: mpsc::Receiver<Power>,
 ) -> Result<(), String> {
     if options.data == config::data_dir() {
         // The installer makes this folder. Anything else in its place is not to be trusted.
@@ -184,31 +252,10 @@ fn engine_loop(
         }
     });
 
-    let (jobs, queue) = mpsc::channel::<Inspect>();
-    let results = tx.clone();
-    let limit = options.inspect;
     trace::stop_stale();
-    thread::spawn(move || {
-        recorder::supervise("trace", || {
-            for job in &queue {
-                recorder::debug("trace of processes", job.pids.len() as u64);
-                // It may have waited behind other traces.
-                let (_held, pids) = sample_win::hold(&job.pids);
-                let events = if pids.is_empty() {
-                    Vec::new()
-                } else {
-                    trace::inspect(&pids, limit).unwrap_or_else(|_| {
-                        recorder::fault(Code::Trace, None);
-                        Vec::new()
-                    })
-                };
-                recorder::debug("trace events", events.len() as u64);
-                if results.send(Message::Inspected(job, events)).is_err() {
-                    break;
-                }
-            }
-        });
-    });
+    let watch = Watch::default();
+    let watching = watch.clone();
+    thread::spawn(move || recorder::supervise("trace", || watching.run(&power)));
 
     let requests = tx.clone();
     let sid = options.user_sid.unwrap_or(config.user_sid);
@@ -236,32 +283,11 @@ fn engine_loop(
             }
         });
     });
-    recorder::set_working("sampling", true);
 
     let mut publishers = Publishers::default();
     for message in rx {
         match message {
-            Message::Tick => {
-                let found = sample_win::sample(&mut |p| publishers.of(p));
-                recorder::debug("processes sampled", found.len() as u64);
-                let (samples, paths): (Vec<_>, Vec<_>) = found.into_iter().unzip();
-                let jobs_now = engine.tick(today(), &samples);
-                if !jobs_now.is_empty() {
-                    engine.set_drive_total(drive_win::system_drive_written());
-                }
-                for job in jobs_now {
-                    println!("inspecting {}", job.app.program);
-                    recorder::debug("inspecting", 1);
-                    let at = samples.iter().position(|s| s.app == job.app);
-                    if let Some(at) = at.filter(|_| engine.needs_version(&job.app)) {
-                        if let Some(version) = signer::version(&paths[at]) {
-                            engine.set_version(job.app.clone(), version);
-                        }
-                    }
-                    let _ = jobs.send(job);
-                }
-            }
-            Message::Inspected(job, events) => engine.inspected(&job, events),
+            Message::Tick => tick(&watch, &mut engine, &mut publishers),
             Message::Request(Request::GetStatus, reply) => {
                 let _ = reply.send(Response::Status(Status {
                     version: env!("CARGO_PKG_VERSION").into(),
@@ -306,6 +332,7 @@ fn engine_loop(
                 let _ = reply.send(engine.handle(request, today()));
             }
             Message::Save => {
+                tick(&watch, &mut engine, &mut publishers);
                 engine.save();
             }
             Message::Stop => break,
@@ -315,8 +342,9 @@ fn engine_loop(
         }
         recorder::flush_due();
     }
+    tick(&watch, &mut engine, &mut publishers);
     engine.save();
-    // A trace may be mid-way; do not leave its session behind.
+    // Do not leave the trace's session behind.
     trace::stop_stale();
     recorder::stop();
     Ok(())

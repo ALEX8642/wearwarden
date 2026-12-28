@@ -251,8 +251,8 @@ pub fn run() {
         } else if id == delete.id() {
             if dialog::warn(
                 "Delete all recorded history?",
-                "WearWarden forgets what is normal for each program on this PC, and any open \
-                 alerts. It then needs about a week to learn it again.",
+                "WearWarden forgets what is normal for each program on this PC, what you called \
+                 expected, and any open alerts. It then needs about a week to learn it again.",
                 "Delete",
                 "Cancel",
             ) {
