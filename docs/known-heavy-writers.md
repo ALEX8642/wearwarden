@@ -57,7 +57,7 @@ Its service, `esrv_svc.exe` (signed by Intel Corporation), saves to small databa
   | Saved once a minute | 68 MB, 97% less |
   | Saved every 10 minutes | 34 MB, 98.5% less |
 
-  The cost is losing up to that much data if the PC loses power. Nothing on the PC needs these readings.
+  The cost is losing up to that much data if the PC loses power.
 - **Where the files are:** `C:\Windows\System32\config\systemprofile\AppData\Local\Intel\SUR\QUEENCREEK\intermediate_data`
 - **Check your PC, or repeat the test:** [runbook](intel-cip-runbook.md).
 - **What it means:** about 4 TB a year at the laptop's rate, under 1 TB at the idle machine's. That alone will not wear
