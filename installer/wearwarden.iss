@@ -137,6 +137,7 @@ procedure CurStepChanged(Step: TSetupStep);
 var Silent, Exe: String;
 begin
   if Step <> ssPostInstall then exit;
+  Interrupted := False;
   if WizardIsTaskSelected('silentupdates') then Silent := ' --silent-updates' else Silent := '';
   if not Run('{app}\wearwarden-service.exe',
       '--prepare --data "' + ExpandConstant('{commonappdata}\WearWarden') + '"' + Silent) then
@@ -150,7 +151,6 @@ begin
   Run('{sys}\sc.exe', 'config WearWarden binPath= "' + Exe + '" start= auto');
   Run('{sys}\sc.exe', 'failure WearWarden reset= 86400 actions= restart/60000/restart/60000//');
   Run('{sys}\sc.exe', 'start WearWarden');
-  Interrupted := False;
 end;
 
 procedure DeinitializeSetup;
