@@ -171,6 +171,11 @@ impl Window {
         });
     }
 
+    /// The latest hour counted.
+    pub fn last(&self) -> u32 {
+        self.awake.last().copied().unwrap_or(0)
+    }
+
     /// The first hour that still matters.
     pub fn since(&self) -> u32 {
         match self.awake.first() {
@@ -280,6 +285,10 @@ impl Window {
             }
         }
         unexpected
+    }
+
+    pub fn apps(&self) -> impl Iterator<Item = &AppKey> {
+        self.apps.keys()
     }
 
     /// Bytes rewritten in each hour that had any, leaving out what the user expects.

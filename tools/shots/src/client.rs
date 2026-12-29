@@ -4,6 +4,7 @@ use std::{
 };
 use wearwarden_core::{
     engine::Alert,
+    index::Explanation,
     protocol::{Request, Response, Status},
     report::Working,
     sample::AppKey,
@@ -50,6 +51,19 @@ pub fn alert(signed: bool) -> Alert {
         hours: 14,
         rewriting: true,
         at_least: false,
+        known: signed
+            .then(|| Explanation {
+                publisher: "Example Corporation".into(),
+                program: "overlay.exe".into(),
+                files: vec!["telemetry.db".into()],
+                what: "How often each game is played, saved every second.".into(),
+                avoidable: true,
+                fix: Some("Turn off \"Usage statistics\" in the overlay's settings.".into()),
+                cost: Some("The overlay no longer shows play time.".into()),
+                link: "https://github.com/ALEX8642/wearwarden/blob/main/docs/known-heavy-writers.md".into(),
+            })
+            .into_iter()
+            .collect(),
     }
 }
 
@@ -64,10 +78,11 @@ pub fn ask(request: &Request) -> io::Result<Response> {
     Ok(match request {
         Request::GetAlerts => Response::Alerts(vec![alert(true)]),
         Request::GetStatus => Response::Status(Status {
-            version: "0.1.0".into(),
+            version: "0.2.0".into(),
             parts: ["trace", "pipe"].map(part).to_vec(),
             errors: Vec::new(),
             debug_log: None,
+            nearest: None,
         }),
         Request::ShareText(_) => Response::Text(Some(
             "program: overlay.exe\npublisher: Example Corporation\nversion: 4.2\ntypical_day: 1 GB\n\

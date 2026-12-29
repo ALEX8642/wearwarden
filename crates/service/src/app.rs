@@ -294,6 +294,7 @@ fn engine_loop(
                     parts: recorder::parts(),
                     errors: recorder::errors(),
                     debug_log: recorder::debug_tail(8000),
+                    nearest: engine.nearest(),
                 }));
             }
             Message::Request(Request::SetDebug(on), reply) => {

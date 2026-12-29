@@ -5,6 +5,7 @@ not a verdict on the company.
 
 ## Rules
 - Listed only after a full day of data. "Seen once" means one PC; a second PC makes it confirmed.
+  "Test only" means made-up use for less than a day: it shows how the program writes, not how much it writes for you.
 - The vendor is told when an entry is added. These are not security problems, so there is no waiting period.
 - Writing a lot can be a choice rather than a mistake. The entry says what was measured, not why.
 - Fixes stay on the page, marked with the version that fixed them.
@@ -70,3 +71,23 @@ Found while testing WearWarden. Alphas 1 to 3 do not flag it: alpha 3 ran beside
 silent, because it writes steadily just below their limit. Alpha 4 has a new rule. Running live in the same
 virtual machine it flagged the program on 2026-12-29, after 22 hours of data: 2.02 GB rewritten into one 56 MB file.
 `tools/churn`, counting separately over the same hours, came to 2.04 GB.
+
+### Firefox 162.0.2
+Status: **test only**, one virtual machine, 2026-12-28. Written on purpose, and there is a setting.
+
+Firefox saves your open tabs every 15 seconds while you browse, so they can come back after a crash. Each save writes the
+whole list again. Its history database is also rewritten as pages are opened.
+
+- **The test:** two copies of Firefox side by side, each with 41 made-up tabs, one of them changing every 20 seconds for
+  17 hours, with no breaks. That is more than most people do, so these are not figures for ordinary use.
+
+  | In 17 hours, normal settings | Size | Written |
+  |---|---|---|
+  | `recovery.jsonlz4` (tabs) | 0.7 MB | 2.1 GB |
+  | `places.sqlite-wal` (history) | 2.5 MB | 1.5 GB |
+
+- **What you can do:** in `about:config`, set `browser.sessionstore.interval` to `60000`, which saves once a minute. The
+  second copy had this, and wrote about a third as much to the tabs file (194 MB against 586 MB in the first 6 hours). It
+  made no difference to the history file.
+- **What that costs:** after a crash, up to a minute of changes to your tabs is lost instead of 15 seconds.
+- **Which files:** `sessionstore-backups\recovery.jsonlz4` and `places.sqlite-wal` in your Firefox profile folder.

@@ -17,6 +17,7 @@ const SHARE: i32 = 103;
 const EXCLUDE: i32 = 104;
 const YES: i32 = 105;
 const NO: i32 = 106;
+const MORE: i32 = 107;
 
 #[derive(Default)]
 struct Dialog<'a> {
@@ -166,6 +167,9 @@ pub fn alert(alert: &Alert, ask: impl Fn(Request) -> Option<Response>, exclude: 
         ),
         (SNOOZE, "Snooze for a week"),
     ];
+    if !alert.known.is_empty() {
+        buttons.push((MORE, "Read more\nOpens the measurements on GitHub"));
+    }
     // Unsigned programs are never shared or excluded.
     if alert.app.publisher.is_some() {
         if is_about_volume(alert) {
@@ -200,6 +204,11 @@ pub fn alert(alert: &Alert, ask: impl Fn(Request) -> Option<Response>, exclude: 
         EXPECTED => answer(Request::Expected(alert.id), ask),
         SNOOZE => answer(Request::Snooze(alert.id), ask),
         SHARE => share(alert.id, ask),
+        MORE => {
+            if let Some(known) = alert.known.first() {
+                open(&known.link);
+            }
+        }
         EXCLUDE => {
             exclude();
             answer(Request::Dismiss(alert.id), ask);

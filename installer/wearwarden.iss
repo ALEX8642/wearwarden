@@ -1,5 +1,5 @@
 ; Build: cargo build --release, then ISCC installer\wearwarden.iss
-#define Version "0.1.0"
+#define Version "0.2.0"
 
 [Setup]
 AppId={{6B0C2F1E-6C3A-4C1B-9A52-7D0D2B5E9A41}
@@ -21,7 +21,8 @@ LicenseFile=..\LICENSE
 InfoBeforeFile=..\PRIVACY.md
 VersionInfoVersion={#Version}
 VersionInfoProductName=WearWarden
-CloseApplications=yes
+; Setup closes the tray itself: Windows' way asks it to close, waits half a minute, and fails.
+CloseApplications=no
 
 [Tasks]
 Name: "startmenu"; Description: "Add WearWarden to the Start menu"
@@ -51,6 +52,8 @@ Root: HKLM; Subkey: "SOFTWARE\WearWarden"; ValueType: string; ValueName: "Online
 
 [Run]
 Filename: "{app}\wearwarden-tray.exe"; Description: "Start WearWarden"; Flags: nowait postinstall skipifsilent runasoriginaluser
+; Without a wizard there is no box to tick. An update the service installs runs where no one could see the tray.
+Filename: "{app}\wearwarden-tray.exe"; Flags: nowait runasoriginaluser; Check: SilentOnDesktop
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM wearwarden-tray.exe"; Flags: runhidden; RunOnceId: "tray"
@@ -70,6 +73,22 @@ var Code: Integer;
 begin
   Result := Exec(ExpandConstant(Program_), Params, '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
   if not Result then Log('failed: ' + Program_ + ' ' + Params);
+end;
+
+function GetCurrentProcessId: DWORD; external 'GetCurrentProcessId@kernel32.dll stdcall';
+function ProcessIdToSessionId(Process: DWORD; var Session: DWORD): Integer;
+  external 'ProcessIdToSessionId@kernel32.dll stdcall';
+
+{ Services run in session 0, people in the others. }
+function OnDesktop: Boolean;
+var Session: DWORD;
+begin
+  Result := (ProcessIdToSessionId(GetCurrentProcessId, Session) <> 0) and (Session <> 0);
+end;
+
+function SilentOnDesktop: Boolean;
+begin
+  Result := WizardSilent and OnDesktop;
 end;
 
 { "net stop" waits until the service has stopped; "sc stop" only asks. }
@@ -107,9 +126,14 @@ begin
   Log('the service is still running');
 end;
 
+{ Until the new version is in place: if setup ends before that, the old one goes on. }
+var Interrupted, TrayWasOpen: Boolean;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
+  Interrupted := True;
+  if Run('{sys}\taskkill.exe', '/F /IM wearwarden-tray.exe') then TrayWasOpen := True;
   if not ServiceStopped then
     Result := 'The WearWarden service could not be stopped. Restart Windows, then run this again.';
 end;
@@ -118,6 +142,7 @@ procedure CurStepChanged(Step: TSetupStep);
 var Silent, Exe: String;
 begin
   if Step <> ssPostInstall then exit;
+  Interrupted := False;
   if WizardIsTaskSelected('silentupdates') then Silent := ' --silent-updates' else Silent := '';
   if not Run('{app}\wearwarden-service.exe',
       '--prepare --data "' + ExpandConstant('{commonappdata}\WearWarden') + '"' + Silent) then
@@ -131,6 +156,15 @@ begin
   Run('{sys}\sc.exe', 'config WearWarden binPath= "' + Exe + '" start= auto');
   Run('{sys}\sc.exe', 'failure WearWarden reset= 86400 actions= restart/60000/restart/60000//');
   Run('{sys}\sc.exe', 'start WearWarden');
+end;
+
+procedure DeinitializeSetup;
+var Code: Integer;
+begin
+  if not Interrupted then exit;
+  Run('{sys}\sc.exe', 'start WearWarden');
+  if TrayWasOpen and OnDesktop then
+    ExecAsOriginalUser(ExpandConstant('{app}\wearwarden-tray.exe'), '', '', SW_SHOWNORMAL, ewNoWait, Code);
 end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);
