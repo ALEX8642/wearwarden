@@ -19,6 +19,10 @@ just as useful.
 3. Compare. `WriteTransferCount` is every byte the service has written since `CreationDate`. If it grows by far more than
    the files do, the files are being rewritten.
 
+`WriteTransferCount`, like Task Manager's "I/O write bytes", also counts writes that are not to files, such as to devices or
+the network. To confirm, open Resource Monitor, Disk tab: it lists the files being written. The full test below counts
+writes to files only.
+
 In our virtual machine, five minutes added 2.9 MB of writes while the file grew by 0.05 MB.
 
 No output from the first command means the service is not running or not installed.
