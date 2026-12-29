@@ -67,5 +67,6 @@ Its service, `esrv_svc.exe` (signed by Intel Corporation), saves to small databa
   under Installed apps. Drivers do not need it, and on the laptop the writing stopped.
 
 Found while testing WearWarden. Alphas 1 to 3 do not flag it: alpha 3 ran beside it in the virtual machine all day and stayed
-silent, because it writes steadily just below their limit. Alpha 4 has a new rule, which flags it
-after 21 hours when run over the same log.
+silent, because it writes steadily just below their limit. Alpha 4 has a new rule. Running live in the same
+virtual machine it flagged the program on 2026-12-29, after 22 hours of data: 2.02 GB rewritten into one 56 MB file.
+`tools/churn`, counting separately over the same hours, came to 2.04 GB.
