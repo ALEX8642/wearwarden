@@ -65,15 +65,17 @@ pub fn judge(
 /// The least rewritten in an hour that counts as rewriting going on.
 pub const IN_AN_HOUR: u64 = GB / 20;
 
+/// The least rewritten over all of it, and in how many of the hours.
+pub const REWRITING_TOTAL: u64 = 2 * GB;
+pub const REWRITING_HOURS: usize = 6;
+
 /// Whether rewriting is steady enough to matter, and still going on in the hour `now`. `hours` holds
 /// the bytes rewritten in the last 24 hours the PC was awake, by hour. There is no "normal" here:
 /// long-lasting waste is still waste. The limits come from the logs in the design; tune them with
 /// `examples/replay.rs`.
 pub fn is_rewriting(hours: &BTreeMap<u32, u64>, now: u32) -> bool {
-    const TOTAL: u64 = 2 * GB;
-    const HOURS: usize = 6;
-    hours.values().sum::<u64>() >= TOTAL
-        && hours.values().filter(|h| **h >= IN_AN_HOUR).count() >= HOURS
+    hours.values().sum::<u64>() >= REWRITING_TOTAL
+        && hours.values().filter(|h| **h >= IN_AN_HOUR).count() >= REWRITING_HOURS
         && hours.get(&now).is_some_and(|h| *h >= IN_AN_HOUR)
 }
 

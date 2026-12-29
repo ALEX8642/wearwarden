@@ -43,6 +43,18 @@ pub struct Status {
     pub errors: Vec<Entry>,
     /// Only while debug logging is on.
     pub debug_log: Option<String>,
+    /// The program closest to an alert about rewriting, if any is at least half way.
+    #[serde(default)]
+    pub nearest: Option<Nearest>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Nearest {
+    pub program: String,
+    /// Bytes rewritten in the last 24 hours of use.
+    pub rewritten: u64,
+    /// How many of those hours had enough to count.
+    pub hours: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -42,15 +42,17 @@ Brought forward from phases 6 and 7 so testers have a download page: public repo
 pre-release, labelled alpha. Not signed for silent updates, and not announced in the app.
 Done when: a tester outside the owner's network has installed it and a report from them arrived.
 
-## Alpha 5
-- **The tray icon shows the state.** Today it never changes. Normal shield: watching, nothing found. Amber dot: an alert
-  is waiting for an answer. Grey: not watching. The tooltip says more, such as which program is building up towards an alert
-  and how far it is; that alone never changes the icon, because ordinary programs get part of the way on many days.
-- **Alerts explain known programs.** The community list gains, per program and file: what the file is for, whether the writing
-  is a choice or looks avoidable, the setting that changes it, what that costs, and a link to the measurement. The alert still
-  appears; the list never hides one. Text only: the app does not change other programs' settings. Entries need a day
-  of measurement, like `docs/known-heavy-writers.md`, which should be made from the same data. First: Intel's program, then
-  Firefox's session file if the test confirms it.
+## 0.2.0
+The number goes up with every release from here on; the four alphas before it all called themselves 0.1.0.
+- [x] The tray icon shows the state: watching, an alert waiting (amber dot), or not watching (grey). A program on its way
+  to an alert shows in the tooltip only.
+- [x] Alerts explain known programs from `index/v2.json`: what the files are, whether the writing looks avoidable, what to
+  change and what that costs. The alert still appears, and the app changes no settings itself.
+- [x] After a silent install the tray starts, as winget needs.
+
+## Next
+- A winget package.
+- "Share a summary", and a question after the first week.
 
 ## 7. Beta
 A tagged release with the installer and its `.sig`, code-signed if SignPath accepts the project.
@@ -74,7 +76,7 @@ If not, Windows warns about an unknown publisher; the README says so.
 - A rename that fails is taken to have worked, as the trace does not match results to requests.
 - A program that replaces its own file just before its signature is checked is judged by the new file.
 - The 20-times count is not saved, so a large file rewritten slowly on a PC restarted daily can be missed.
-- The tray stays closed after a silent update.
+- The tray stays closed after an update the service installs by itself.
 - A community list near 5 MB can exceed the 6 MB pipe message limit.
 - A badly wrong system clock can erase all history.
 - Other accounts' program names (not paths) appear in "Top writers".

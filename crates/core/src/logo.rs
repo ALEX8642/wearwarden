@@ -1,6 +1,8 @@
 //! The logo as a moving picture: a heartbeat that runs across a band and through the shield.
 //! Shapes and colours are those of assets/icon.svg.
 
+use crate::present::TrayState;
+
 type Point = (f32, f32);
 type Colour = (f32, f32, f32);
 
@@ -27,6 +29,30 @@ pub struct Logo {
     pixels: Vec<Pixel>,
     /// How far along the line its highest and lowest points are.
     spikes: (f32, f32),
+}
+
+/// Shows the state on the tray icon: an amber dot, or all grey. `rgba` is a square, `side` wide.
+pub fn mark(rgba: &mut [u8], side: usize, state: TrayState) {
+    let scale = side as f32 / 32.0;
+    for (i, p) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        match state {
+            TrayState::Watching => {}
+            TrayState::NotWatching => {
+                let light = (p[0] as u32 * 3 + p[1] as u32 * 6 + p[2] as u32) / 10;
+                p[..3].fill((90 + light / 2).min(255) as u8);
+            }
+            TrayState::Alert => {
+                let (x, y) = ((i % side) as f32 / scale, (i / side) as f32 / scale);
+                let from = ((x - 23.0).powi(2) + (y - 23.0).powi(2)).sqrt();
+                // A dark ring keeps the dot apart from the shield.
+                if from <= 8.0 {
+                    p.copy_from_slice(&[255, 176, 0, 255]);
+                } else if from <= 9.5 {
+                    p.copy_from_slice(&[13, 24, 48, 255]);
+                }
+            }
+        }
+    }
 }
 
 fn mix(a: Colour, b: Colour, t: f32) -> Colour {
@@ -172,6 +198,23 @@ mod tests {
         best.unwrap() % W
     }
 
+    #[test]
+    fn the_tray_icon_changes_with_the_state_and_only_where_it_should() {
+        let plain: Vec<u8> = [29, 52, 97, 255].repeat(32 * 32);
+        let at = |rgba: &[u8], x: usize, y: usize| rgba[(y * 32 + x) * 4..][..4].to_vec();
+        let mut dot = plain.clone();
+        mark(&mut dot, 32, TrayState::Watching);
+        assert_eq!(dot, plain);
+        mark(&mut dot, 32, TrayState::Alert);
+        assert_eq!(at(&dot, 24, 24), [255, 176, 0, 255]);
+        assert_eq!(at(&dot, 4, 4), [29, 52, 97, 255]);
+        let mut grey = plain;
+        grey[3] = 0;
+        mark(&mut grey, 32, TrayState::NotWatching);
+        let p = at(&grey, 16, 16);
+        assert!(p[0] == p[1] && p[1] == p[2] && p[3] == 255, "{p:?}");
+        assert_eq!(grey[3], 0, "what was see-through stays so");
+    }
     #[test]
     fn at_rest_it_is_the_icon_on_a_band() {
         let f = Logo::new(W, H).frame(None);

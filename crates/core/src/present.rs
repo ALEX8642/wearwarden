@@ -1,6 +1,10 @@
 //! The words and links the tray shows.
 use crate::engine::Alert;
-use crate::{diag::Entry, protocol::Status};
+use crate::{
+    diag::Entry,
+    protocol::Status,
+    rules::{REWRITING_HOURS, REWRITING_TOTAL},
+};
 
 const ISSUES: &str = "https://github.com/ALEX8642/wearwarden/issues/new?title=Signature&body=";
 
@@ -94,7 +98,21 @@ pub fn alert_text(alert: &Alert) -> AlertText {
     if let Some(more @ 1..) = alert.rewrites.len().checked_sub(LISTED) {
         body.push(format!("  \u{2022}  and {more} more"));
     }
-    if alert.rewriting {
+    for known in &alert.known {
+        let why = if known.avoidable {
+            "Most of this writing looks avoidable."
+        } else {
+            "The program is made this way."
+        };
+        body.push(format!("\n{}: {} {why}", known.files.join(", "), known.what));
+        if let Some(fix) = &known.fix {
+            body.push(format!("What you can do: {fix}"));
+        }
+        if let Some(cost) = &known.cost {
+            body.push(format!("What that costs: {cost}"));
+        }
+    }
+    if alert.rewriting && !alert.known.iter().any(|k| k.fix.is_some()) {
         body.push("\nIf you can do without the program, closing or removing it stops this.".into());
     }
     let paths: Vec<&str> = alert.rewrites.iter().map(|r| r.path.as_str()).collect();
@@ -120,6 +138,40 @@ pub fn share_url(text: &str) -> String {
 /// Fetch at most once a day, and never when turned off.
 pub fn should_fetch(enabled: bool, last_day: Option<u32>, today: u32) -> bool {
     enabled && last_day != Some(today)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayState {
+    Watching,
+    /// An alert waits for an answer.
+    Alert,
+    NotWatching,
+}
+
+/// The tray icon's state, and the words shown when pointing at it.
+pub fn tray_state(service: Option<&Status>, alerts: usize) -> (TrayState, String) {
+    let Some(status) = service.filter(|s| s.parts.iter().all(|p| p.ok)) else {
+        let text = "WearWarden: not watching. Choose Status to see why.";
+        return (TrayState::NotWatching, text.into());
+    };
+    if alerts > 0 {
+        let waiting = if alerts == 1 { "alert is" } else { "alerts are" };
+        let text = format!("WearWarden: {alerts} {waiting} waiting for an answer");
+        return (TrayState::Alert, text);
+    }
+    let mut text = "WearWarden: watching".to_string();
+    if let Some(n) = &status.nearest {
+        // Windows shows 127 characters at most, and some take two.
+        let name: String = n.program.chars().take(24).collect();
+        let total = size(REWRITING_TOTAL);
+        let so_far = size(n.rewritten);
+        let so_far = so_far.strip_suffix(" GB").unwrap_or(&so_far);
+        text += &format!(
+            "\nClosest to an alert: {name}, {so_far} of {total}, {} of {REWRITING_HOURS} hours",
+            n.hours
+        );
+    }
+    (TrayState::Watching, text)
 }
 
 /// The Status window: its heading, its text, and whether all is well.
@@ -235,6 +287,7 @@ pub fn setup_said_offline(now: Option<&str>, seen: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::Nearest;
 
     #[test]
     fn the_preview_reads_as_text_and_leaves_nothing_out() {
@@ -292,6 +345,7 @@ mod tests {
                 last: 100,
             }],
             debug_log: None,
+            nearest: None,
         };
         let (heading, text, well) = status_text(Some(&status), &[]);
         assert_eq!((heading.as_str(), well), ("Something is not working", false));
@@ -320,6 +374,7 @@ mod tests {
             hours: 0,
             rewriting: false,
             at_least: false,
+            known: vec![],
         }
     }
     fn rewrite() -> Rewrite {
@@ -374,6 +429,83 @@ mod tests {
         let text = alert_text(&quiet);
         assert_eq!(text.heading, "a.exe keeps saving the same files again and again");
         assert!(!text.body.contains("more"));
+    }
+    #[test]
+    fn a_known_program_is_explained_with_what_changing_it_costs() {
+        let mut a = alert(vec![rewrite()]);
+        (a.reason, a.rewriting) = (None, true);
+        assert!(alert_text(&a).body.contains("If you can do without"));
+        a.known = vec![crate::index::Explanation {
+            publisher: "Acme".into(),
+            program: "a.exe".into(),
+            files: vec!["x.json".into()],
+            what: "Its open tabs.".into(),
+            avoidable: false,
+            fix: Some("Set the interval to 60000.".into()),
+            cost: Some("A minute of tabs after a crash.".into()),
+            link: "https://x".into(),
+        }];
+        let body = alert_text(&a).body;
+        for part in [
+            "x.json: 30 GB into",
+            "Its open tabs. The program is made this way.",
+            "What you can do: Set the interval to 60000.",
+            "What that costs: A minute of tabs after a crash.",
+        ] {
+            assert!(body.contains(part), "{part} missing from {body}");
+        }
+        assert!(!body.contains("If you can do without"));
+        a.known[0].avoidable = true;
+        assert!(alert_text(&a)
+            .body
+            .contains("Most of this writing looks avoidable."));
+    }
+
+    fn status(ok: bool, nearest: Option<Nearest>) -> Status {
+        Status {
+            version: "0.2.0".into(),
+            parts: vec![crate::report::Working {
+                name: "trace".into(),
+                ok,
+            }],
+            errors: vec![],
+            debug_log: None,
+            nearest,
+        }
+    }
+
+    #[test]
+    fn the_tray_says_which_state_it_is_in() {
+        let (state, tip) = tray_state(Some(&status(true, None)), 0);
+        assert_eq!(
+            (state, tip.as_str()),
+            (TrayState::Watching, "WearWarden: watching")
+        );
+        let (state, tip) = tray_state(Some(&status(true, None)), 1);
+        assert_eq!(state, TrayState::Alert);
+        assert!(tip.contains("1 alert is waiting"), "{tip}");
+        assert!(tray_state(Some(&status(true, None)), 2)
+            .1
+            .contains("2 alerts are"));
+        // Not watching matters more than an old alert.
+        assert_eq!(
+            tray_state(Some(&status(false, None)), 1).0,
+            TrayState::NotWatching
+        );
+        assert_eq!(tray_state(None, 0).0, TrayState::NotWatching);
+    }
+    #[test]
+    fn a_program_on_its_way_to_an_alert_shows_in_the_tooltip_only() {
+        let nearest = Nearest {
+            program: format!("{}.exe", "\u{1F600}".repeat(200)),
+            rewritten: 1_200_000_000,
+            hours: 4,
+        };
+        let (state, tip) = tray_state(Some(&status(true, Some(nearest))), 0);
+        assert_eq!(state, TrayState::Watching);
+        assert!(tip.contains("1.2 of 2 GB, 4 of 6 hours"), "{tip}");
+        // Windows cuts it off after this.
+        assert!(tip.encode_utf16().count() < 128, "{tip}");
     }
     #[test]
     fn share_url_contains_only_the_shown_text() {

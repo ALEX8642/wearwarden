@@ -14,7 +14,8 @@ use tray_icon::{
 use wearwarden_core::{
     diag::Code,
     engine::Alert,
-    present::status_text,
+    logo,
+    present::{status_text, tray_state, TrayState},
     protocol::{Request, Response},
     recorder,
     rules::Sensitivity,
@@ -37,7 +38,7 @@ fn notify(text: &str) {
     }
 }
 
-fn icon() -> Icon {
+fn icon(state: TrayState) -> Icon {
     let decoder = png::Decoder::new(std::io::Cursor::new(include_bytes!(
         "../../../assets/icon-32.png"
     )));
@@ -45,6 +46,7 @@ fn icon() -> Icon {
     let mut pixels = vec![0; reader.output_buffer_size().expect("built-in icon")];
     let frame = reader.next_frame(&mut pixels).expect("built-in icon");
     pixels.truncate(frame.buffer_size());
+    logo::mark(&mut pixels, frame.width as usize, state);
     Icon::from_rgba(pixels, frame.width, frame.height).expect("built-in icon is RGBA")
 }
 
@@ -180,10 +182,10 @@ pub fn run() {
             ])
         });
     built.expect("tray menu");
-    let _tray = TrayIconBuilder::new()
+    let tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_tooltip("WearWarden")
-        .with_icon(icon())
+        .with_icon(icon(TrayState::Watching))
         .build()
         .expect("tray icon");
 
@@ -197,6 +199,7 @@ pub fn run() {
     let mut polled: Option<Instant> = None;
     let mut debug_until: Option<Instant> = None;
     let mut misses = 0u32;
+    let mut shown = (TrayState::Watching, String::new());
     unsafe { SetTimer(ptr::null_mut(), 0, 200, None) };
     let mut message: MSG = unsafe { mem::zeroed() };
     while unsafe { GetMessageW(&mut message, ptr::null_mut(), 0, 0) } > 0 {
@@ -207,15 +210,29 @@ pub fn run() {
         if polled.is_none_or(|at| at.elapsed() >= POLL) {
             polled = Some(Instant::now());
             // One miss can be the service still starting.
-            misses = match ask(Request::GetStatus) {
-                Some(_) => 0,
-                None => misses.saturating_add(1),
+            let status = match ask(Request::GetStatus) {
+                Some(Response::Status(status)) => Some(status),
+                _ => None,
+            };
+            misses = if status.is_some() {
+                0
+            } else {
+                misses.saturating_add(1)
             };
             if misses == 2 {
                 recorder::fault(Code::ServiceUnreachable, system::service_state());
             }
             debug.set_checked(debug_until.is_some_and(|until| Instant::now() < until));
             let found = alerts();
+            if misses != 1 {
+                let state = tray_state(status.as_ref(), found.len());
+                if state != shown {
+                    let set = tray.set_icon(Some(icon(state.0)));
+                    if set.and(tray.set_tooltip(Some(&state.1))).is_ok() {
+                        shown = state;
+                    }
+                }
+            }
             list_excluded(&excluded, &mut excluded_items);
             open_alerts.set_text(format!("Alerts ({})", found.len()));
             let new: Vec<_> = found.iter().filter(|a| announced.insert(a.id)).collect();

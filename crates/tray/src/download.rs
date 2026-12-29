@@ -7,7 +7,7 @@ use std::{
 };
 use wearwarden_core::{diag::Code, present::should_fetch, protocol::Request, recorder};
 
-const INDEX: &str = "https://raw.githubusercontent.com/ALEX8642/wearwarden/main/index/index.json";
+const INDEX: &str = "https://raw.githubusercontent.com/ALEX8642/wearwarden/main/index/v2.json";
 const LATEST: &str = "https://api.github.com/repos/ALEX8642/wearwarden/releases/latest";
 const LARGEST: u64 = 5_000_000;
 const LARGEST_PACKAGE: u64 = 100_000_000;
@@ -97,7 +97,7 @@ fn try_install(release: &Release) -> Option<()> {
 
 /// Runs for the life of the tray app.
 pub fn run(shared: Arc<Mutex<settings::Settings>>, notify: impl Fn(&str)) {
-    let cache = settings::folder().join("index.json");
+    let cache = settings::folder().join("index-v2.json");
     let (mut fetched, mut checked) = (None, None);
     loop {
         let choices = shared.lock().map(|s| s.clone()).unwrap_or_default();

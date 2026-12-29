@@ -1,6 +1,14 @@
 # Changelog
 
-## 0.1.0 (in alpha; latest: alpha 4)
+## 0.2.0 (alpha)
+- The tray icon shows the state: an amber dot while an alert waits, grey when nothing is being watched. Pointing at it
+  says more, such as which program is closest to an alert.
+- Alerts explain programs we have measured: what the files are for, whether the writing looks avoidable, what you can
+  change and what that costs. First: Intel's Computing Improvement Program and Firefox.
+- The tray starts after a silent install.
+- Every release now has its own version number. Alphas 1 to 4 all called themselves 0.1.0.
+
+## 0.1.0 (alphas 1 to 4)
 - Watches every file write instead of taking short looks, so slow, steady rewriting is caught within a day of
   use. Network traffic no longer counts, so totals are lower than before.
 - Rewriting never becomes normal by going on for long. "This is expected" covers those files at that rate.

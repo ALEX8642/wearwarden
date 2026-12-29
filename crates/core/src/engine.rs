@@ -3,11 +3,11 @@
 use crate::diag::Code;
 use crate::{
     guard::redact_other_users,
-    index::{parse_index, Exclusions, Index},
+    index::{parse_index, Exclusions, Explanation, Index},
     meter::Rewritten,
     paths::known_folders,
-    protocol::{Request, Response},
-    rules::{is_rewriting, judge, Reason, Sensitivity},
+    protocol::{Nearest, Request, Response},
+    rules::{is_rewriting, judge, Reason, Sensitivity, IN_AN_HOUR, REWRITING_HOURS, REWRITING_TOTAL},
     sample::AppKey,
     scrub::{scrub_path, share_text, Signature},
     store::{Store, KEEP_DAYS},
@@ -26,7 +26,8 @@ const WORTH_NAMING: u64 = 100_000_000;
 const TYPICAL_AFTER: usize = 7;
 // What is kept across restarts, by name.
 const ALERTS: &str = "alerts";
-const INDEX: &str = "index";
+/// Not "index", which earlier versions kept without explanations.
+const INDEX: &str = "index_v2";
 const SENSITIVITY: &str = "sensitivity";
 const EXCLUSIONS: &str = "exclusions";
 const REWRITING: &str = "rewriting";
@@ -59,6 +60,9 @@ pub struct Alert {
     /// Some writes were missed, so the figures are minimums.
     #[serde(default)]
     pub at_least: bool,
+    /// What the community list says about these files. Filled in when asked for, never saved.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub known: Vec<Explanation>,
 }
 
 /// What one program wrote to files since the last tick.
@@ -123,7 +127,7 @@ impl Engine {
             store,
             defaults: exclusions.0.clone(),
             exclusions,
-            index: Index::default(),
+            index: Index::shipped(),
             sensitivity: Sensitivity::default(),
             window: Window::default(),
             day: 0,
@@ -150,7 +154,7 @@ impl Engine {
             self.exclude(&add, &remove);
         }
         if let Ok(Some(text)) = self.store.kept(INDEX) {
-            self.index = parse_index(text.as_bytes()).unwrap_or_default();
+            self.index = parse_index(text.as_bytes()).unwrap_or_else(|_| Index::shipped());
         }
         if let Some(kept) = self.kept::<Kept>(REWRITING) {
             self.window.restore(kept);
@@ -306,6 +310,7 @@ impl Engine {
                 hours: hours.len() as u32,
                 rewriting,
                 at_least: self.window.is_partial(),
+                known: Vec::new(),
             });
         }
         // A snoozed day is no more normal than any other.
@@ -345,9 +350,41 @@ impl Engine {
         }
     }
 
+    /// The program closest to an alert about rewriting, if any is at least half way. One that has just
+    /// had its alert, or is snoozed, is not on its way to one.
+    pub fn nearest(&self) -> Option<Nearest> {
+        let now = self.window.last();
+        let mut on_their_way: Vec<(f64, &AppKey, Nearest)> = self
+            .window
+            .apps()
+            .filter(|app| !self.raised.get(app).is_some_and(|r| r.rewriting_lately(now)))
+            .filter_map(|app| {
+                let hours = self.window.rewritten(app);
+                let rewritten = hours.values().sum::<u64>();
+                let busy = hours.values().filter(|h| **h >= IN_AN_HOUR).count();
+                let part =
+                    (rewritten as f64 / REWRITING_TOTAL as f64).min(busy as f64 / REWRITING_HOURS as f64);
+                let nearest = Nearest {
+                    program: app.program.clone(),
+                    rewritten,
+                    hours: busy as u32,
+                };
+                (part >= 0.5).then_some((part, app, nearest))
+            })
+            .collect();
+        on_their_way.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.program.cmp(&b.1.program)));
+        on_their_way
+            .into_iter()
+            .find(|(_, app, _)| !self.store.is_snoozed(app, self.day).unwrap_or(false))
+            .map(|(_, _, nearest)| nearest)
+    }
+
     /// Alerts as the tray's user may see them.
     fn visible_alerts(&self) -> Vec<Alert> {
         let mut alerts = self.alerts.clone();
+        for alert in &mut alerts {
+            alert.known = self.index.known(&alert.app, &alert.rewrites);
+        }
         for rewrite in alerts.iter_mut().flat_map(|a| a.rewrites.iter_mut()) {
             rewrite.path = redact_other_users(&rewrite.path, self.profile.as_deref());
         }
@@ -698,6 +735,47 @@ mod tests {
             let little = tick(&mut e, hour / 24, hour, vec![rewrote(hour, FILE, 1_000)]);
             assert_eq!(little, 0, "{hour}");
         }
+    }
+    #[test]
+    fn the_program_nearest_to_an_alert_is_known_until_it_has_had_one() {
+        let mut e = engine();
+        let near = |e: &Engine| e.nearest().map(|n| (n.program, n.rewritten, n.hours));
+        assert_eq!(near(&e), None);
+        // Under half way is what ordinary programs do on many days.
+        for n in 0..2 {
+            rewrite_in(&mut e, 240 + n, FILE, 400 * MB);
+        }
+        assert_eq!(near(&e), None);
+        rewrite_in(&mut e, 242, FILE, 400 * MB);
+        assert_eq!(near(&e), Some(("a.exe".into(), 1_200 * MB, 3)));
+        for n in 3..6 {
+            rewrite_in(&mut e, 240 + n, FILE, 400 * MB);
+        }
+        assert_eq!(alerts(&mut e).len(), 1);
+        assert_eq!(near(&e), None);
+    }
+    #[test]
+    fn a_snoozed_program_is_not_on_its_way_to_an_alert() {
+        let mut e = engine();
+        rewrite(&mut e, 10, FILE);
+        let id = alerts(&mut e)[0].id;
+        e.handle(Request::Snooze(id), 10);
+        // A day later it would count again, but not while it is snoozed.
+        rewrite(&mut e, 11, FILE);
+        rewrite(&mut e, 12, FILE);
+        assert_eq!(e.nearest(), None);
+    }
+    #[test]
+    fn an_alert_about_a_known_file_explains_it_and_a_new_list_replaces_the_words() {
+        let mut e = engine();
+        rewrite(&mut e, 10, FILE);
+        assert!(alerts(&mut e)[0].known.is_empty());
+        let list = r#"{"entries":[],"explained":[{"publisher":"Acme","program":"a.exe","files":["x.json"],
+            "what":"Its log.","avoidable":true,"link":"https://github.com/ALEX8642/wearwarden/blob/main/docs/x.md"}]}"#;
+        assert_eq!(e.handle(Request::SetIndex(list.into()), 10), Response::Ok);
+        assert_eq!(alerts(&mut e)[0].known[0].what, "Its log.");
+        e.handle(Request::SetIndex(r#"{"entries":[]}"#.into()), 10);
+        assert!(alerts(&mut e)[0].known.is_empty());
     }
     #[test]
     fn midnight_does_not_repeat_an_alert() {
