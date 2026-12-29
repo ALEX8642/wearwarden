@@ -54,8 +54,13 @@ impl Explanation {
 #[serde(deny_unknown_fields)]
 pub struct Index {
     pub entries: Vec<Signature>,
-    #[serde(default)]
+    #[serde(default = "shipped_explanations")]
     pub explained: Vec<Explanation>,
+}
+
+/// For a list from before there were any, such as a tray of an earlier version sends.
+fn shipped_explanations() -> Vec<Explanation> {
+    Index::shipped().explained
 }
 
 #[derive(Debug)]
@@ -68,13 +73,7 @@ pub fn parse_index(bytes: &[u8]) -> Result<Index, IndexError> {
     if bytes.len() > MAX_BYTES {
         return Err(IndexError::TooLarge);
     }
-    let mut index: Index = serde_json::from_slice(bytes).map_err(|e| IndexError::Invalid(e.to_string()))?;
-    if index.explained.is_empty() {
-        // From a tray of before there were any.
-        index.explained = serde_json::from_str::<Index>(SHIPPED)
-            .map(|shipped| shipped.explained)
-            .unwrap_or_default();
-    }
+    let index: Index = serde_json::from_slice(bytes).map_err(|e| IndexError::Invalid(e.to_string()))?;
     let too_long = index.entries.iter().any(|e| {
         [&e.program, &e.publisher, &e.version]
             .into_iter()
@@ -240,6 +239,9 @@ mod tests {
         let old = parse_index(br#"{"entries":[]}"#).unwrap();
         assert_eq!(old.explained, Index::shipped().explained);
         assert!(!old.explained.is_empty());
+        // One that says there are none takes them back.
+        let none = parse_index(br#"{"entries":[],"explained":[]}"#).unwrap();
+        assert!(none.explained.is_empty());
     }
     #[test]
     fn name_alone_is_not_excluded() {
