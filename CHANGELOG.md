@@ -6,6 +6,7 @@
 - Alerts explain programs we have measured: what the files are for, whether the writing looks avoidable, what you can
   change and what that costs. First: Intel's Computing Improvement Program and Firefox.
 - The tray starts after a silent install.
+- Installing over a running WearWarden without a wizard works, and a failed install starts the service again.
 - Every release now has its own version number. Alphas 1 to 4 all called themselves 0.1.0.
 
 ## 0.1.0 (alphas 1 to 4)

@@ -21,7 +21,8 @@ LicenseFile=..\LICENSE
 InfoBeforeFile=..\PRIVACY.md
 VersionInfoVersion={#Version}
 VersionInfoProductName=WearWarden
-CloseApplications=yes
+; Setup closes the tray itself: Windows' way asks it to close, waits half a minute, and fails.
+CloseApplications=no
 
 [Tasks]
 Name: "startmenu"; Description: "Add WearWarden to the Start menu"
@@ -120,9 +121,14 @@ begin
   Log('the service is still running');
 end;
 
+{ Until the new version is in place: if setup ends before that, the old one goes on. }
+var Interrupted: Boolean;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
+  Interrupted := True;
+  Run('{sys}\taskkill.exe', '/F /IM wearwarden-tray.exe');
   if not ServiceStopped then
     Result := 'The WearWarden service could not be stopped. Restart Windows, then run this again.';
 end;
@@ -144,6 +150,12 @@ begin
   Run('{sys}\sc.exe', 'config WearWarden binPath= "' + Exe + '" start= auto');
   Run('{sys}\sc.exe', 'failure WearWarden reset= 86400 actions= restart/60000/restart/60000//');
   Run('{sys}\sc.exe', 'start WearWarden');
+  Interrupted := False;
+end;
+
+procedure DeinitializeSetup;
+begin
+  if Interrupted then Run('{sys}\sc.exe', 'start WearWarden');
 end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);
