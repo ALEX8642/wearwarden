@@ -19,7 +19,7 @@ would use in a year. Much of the waste is no danger to the drive, but still wort
 
 <p>
 <img src="docs/images/alert.png" width="330" alt="An alert with sample data: overlay.exe keeps saving the same files again and again, with the files and buttons to mark it expected, snooze or share">
-<img src="docs/images/top-writers.png" width="400" alt="Top writers with sample data: programs listed by how much they wrote in the last 7 days">
+<img src="docs/images/top-writers.png" width="400" alt="Top writers with sample data: programs listed by how much they wrote in the last 7 days, and the share of an SSD's rated life that would use in a year">
 </p>
 
 ## Install

@@ -58,7 +58,7 @@ pub fn show(top: &[(AppKey, u64)], days: u32) {
         );
     } else {
         form.add("STATIC", "Written", RIGHT, 0, size_at, LABELS, SIZE, 18);
-        form.add("STATIC", "Life a year", RIGHT, 0, share_at, LABELS, SHARE, 18);
+        form.add("STATIC", "SSD life/year", RIGHT, 0, share_at, LABELS, SHARE, 18);
     }
     let most = top.iter().map(|(_, bytes)| *bytes).max().unwrap_or(1).max(1);
     let start = EDGE + NAME + 10;
@@ -81,7 +81,7 @@ pub fn show(top: &[(AppKey, u64)], days: u32) {
     form.scene(Bars(bars));
     form.add(
         "STATIC",
-        "Life a year is an estimate: how much of a typical 1 TB drive's rated life this pace would use in \
+        "SSD life/year is an estimate: how much of a typical 1 TB drive's rated life this pace would use in \
          a year. Smaller drives wear faster. Writing a lot is not a fault by itself, and what programs \
          write to files is not exactly what the SSD writes.",
         0,
