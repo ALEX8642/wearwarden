@@ -75,14 +75,14 @@ begin
 end;
 
 function GetCurrentProcessId: DWORD; external 'GetCurrentProcessId@kernel32.dll stdcall';
-function ProcessIdToSessionId(Process: DWORD; var Session: DWORD): BOOL;
+function ProcessIdToSessionId(Process: DWORD; var Session: DWORD): Integer;
   external 'ProcessIdToSessionId@kernel32.dll stdcall';
 
 { Services run in session 0, people in the others. }
 function SilentOnDesktop: Boolean;
 var Session: DWORD;
 begin
-  Result := WizardSilent and ProcessIdToSessionId(GetCurrentProcessId, Session) and (Session <> 0);
+  Result := WizardSilent and (ProcessIdToSessionId(GetCurrentProcessId, Session) <> 0) and (Session <> 0);
 end;
 
 { "net stop" waits until the service has stopped; "sc stop" only asks. }
