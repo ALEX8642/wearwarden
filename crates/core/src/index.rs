@@ -68,7 +68,13 @@ pub fn parse_index(bytes: &[u8]) -> Result<Index, IndexError> {
     if bytes.len() > MAX_BYTES {
         return Err(IndexError::TooLarge);
     }
-    let index: Index = serde_json::from_slice(bytes).map_err(|e| IndexError::Invalid(e.to_string()))?;
+    let mut index: Index = serde_json::from_slice(bytes).map_err(|e| IndexError::Invalid(e.to_string()))?;
+    if index.explained.is_empty() {
+        // From a tray of before there were any.
+        index.explained = serde_json::from_str::<Index>(SHIPPED)
+            .map(|shipped| shipped.explained)
+            .unwrap_or_default();
+    }
     let too_long = index.entries.iter().any(|e| {
         [&e.program, &e.publisher, &e.version]
             .into_iter()
@@ -228,6 +234,12 @@ mod tests {
             of("Mozilla Corporation", "firefox.exe", r"C:\p\places.sqlite-wal"),
             1
         );
+    }
+    #[test]
+    fn a_list_from_before_explanations_does_not_remove_the_shipped_ones() {
+        let old = parse_index(br#"{"entries":[]}"#).unwrap();
+        assert_eq!(old.explained, Index::shipped().explained);
+        assert!(!old.explained.is_empty());
     }
     #[test]
     fn name_alone_is_not_excluded() {
