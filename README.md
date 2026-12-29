@@ -22,6 +22,30 @@ would use in a year. Much of the waste is no danger to the drive, but still wort
 <img src="docs/images/top-writers.png" width="400" alt="Top writers with sample data: programs listed by how much they wrote in the last 7 days, and the share of an SSD's rated life that would use in a year">
 </p>
 
+## Similar tools
+
+Several other Windows tools watch SSD writes, and one of them may suit you better. I missed them when I started this one.
+
+| If you want to | Look at |
+|---|---|
+| See charts, history, drive health and estimated life | [DiskActivityMonitor](https://github.com/andrewtheart/DiskActivityMonitor) |
+| Hear early about any program that writes a lot, with advice on what to do | [SSDGuard](https://github.com/coco08086/SSDGuard) |
+| Watch live for fast rewriting of the same files | [SSD Guardian](https://github.com/vasyadiagnost/SSD-Guardian) |
+| Slow down or stop a program that writes too much | [Dysk](https://github.com/bugourmet/dysk) |
+| Check once for known driver bugs, with nothing left running | [writehawk](https://github.com/BiosSystem/writehawk) |
+| Install something, forget it, and hear when a program keeps rewriting the same files, even slowly | WearWarden |
+
+WearWarden's weak spots: it needs at least 6 hours to notice rewriting, has no charts or drive health, and cannot stop a
+program.
+
+**This table comes from reading their documentation, and for the first three some of their code, on 2026-12-29.** A side by side test of
+those three and WearWarden started that day: slow rewriting, a fast runaway, a big normal download, and what each tool uses
+itself. The results will go here, whoever comes out ahead. If another tool catches the slow case, stays quiet on the
+download and is as light, I plan to retire WearWarden and point here instead. The
+[list of known heavy writers](docs/known-heavy-writers.md) stays either way.
+
+Made one of these and something here is wrong or unfair? Please [say so](https://github.com/ALEX8642/wearwarden/issues).
+
 ## Install
 
 For 64-bit Windows 11. Get the installer from
