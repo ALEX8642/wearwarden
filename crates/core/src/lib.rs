@@ -19,4 +19,5 @@ pub mod scrub;
 pub mod store;
 pub mod tracefilter;
 pub mod update;
+pub mod wear;
 pub mod window;

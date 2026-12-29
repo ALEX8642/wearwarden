@@ -4,6 +4,7 @@ use crate::{
     diag::Entry,
     protocol::Status,
     rules::{REWRITING_HOURS, REWRITING_TOTAL},
+    wear::{share_a_year, wear, Wear},
 };
 
 const ISSUES: &str = "https://github.com/ALEX8642/wearwarden/issues/new?title=Signature&body=";
@@ -55,6 +56,29 @@ pub fn alert_sentence(alert: &Alert) -> String {
     text + "."
 }
 
+/// Whether the drive is at risk, and whether the writing is worth reporting anyway.
+fn verdict(alert: &Alert, a_day: u64) -> String {
+    // A single big day may be a download, so only rewriting is called something to fix.
+    let start = match (wear(a_day), alert.rewriting) {
+        (Wear::Fine, _) => "Not a worry for your SSD",
+        (Wear::WorthFixing, true) => "Worth fixing when you can",
+        (Wear::Urgent, true) => "Fix this soon",
+        (Wear::WorthFixing, false) => "Worth a look if it happens often",
+        (Wear::Urgent, false) => "Look into this soon if it goes on",
+    };
+    let mut text = format!(
+        "{start}: {} every day would use about {} of a typical 1 TB drive's rated life in a year. \
+         Smaller drives wear faster.",
+        amount(alert, a_day),
+        share_a_year(a_day)
+    );
+    let made_this_way = !alert.known.is_empty() && alert.known.iter().all(|k| !k.avoidable);
+    if alert.rewriting && wear(a_day) == Wear::Fine && !made_this_way {
+        text += "\nIt is still wasted, so it is worth reporting to whoever makes the program.";
+    }
+    text + "\n"
+}
+
 /// An alert as its window lays it out.
 #[derive(Debug, PartialEq)]
 pub struct AlertText {
@@ -74,6 +98,9 @@ pub fn alert_text(alert: &Alert) -> AlertText {
     } else {
         format!("{program} keeps saving the same files again and again")
     };
+    if let Some(a_day) = alert.a_day {
+        body.push(verdict(alert, a_day));
+    }
     if let Some(typical) = alert.typical.filter(|_| volume) {
         body.push(format!("It normally writes about {} a day.", size(typical)));
     }
@@ -375,6 +402,7 @@ mod tests {
             rewriting: false,
             at_least: false,
             known: vec![],
+            a_day: None,
         }
     }
     fn rewrite() -> Rewrite {
@@ -459,6 +487,63 @@ mod tests {
         assert!(alert_text(&a)
             .body
             .contains("Most of this writing looks avoidable."));
+    }
+
+    #[test]
+    fn an_alert_says_whether_the_drive_is_at_risk() {
+        let mut a = alert(vec![rewrite()]);
+        assert!(
+            !alert_text(&a).body.contains("SSD"),
+            "an older service does not say"
+        );
+        (a.reason, a.rewriting, a.a_day) = (None, true, Some(11_500_000_000));
+        let body = alert_text(&a).body;
+        assert!(
+            body.starts_with(
+                "Not a worry for your SSD: 11.5 GB every day would use about 0.7% of a typical 1 TB drive's \
+                 rated life in a year. Smaller drives wear faster.\nIt is still wasted, so it is worth \
+                 reporting to whoever makes the program.\n"
+            ),
+            "{body}"
+        );
+        a.at_least = true;
+        assert!(alert_text(&a).body.contains("SSD: at least 11.5 GB every day"));
+        a.a_day = Some(60_000_000_000);
+        assert!(alert_text(&a).body.starts_with("Worth fixing when you can: "));
+        a.a_day = Some(300_000_000_000);
+        assert!(alert_text(&a).body.starts_with("Fix this soon: "));
+    }
+    #[test]
+    fn a_big_day_may_have_been_a_download_so_nothing_is_called_wasted() {
+        let mut a = alert(vec![]);
+        for (a_day, start) in [
+            (2_000_000_000, "Not a worry for your SSD: "),
+            (60_000_000_000, "Worth a look if it happens often: "),
+            (300_000_000_000, "Look into this soon if it goes on: "),
+        ] {
+            a.a_day = Some(a_day);
+            let body = alert_text(&a).body;
+            assert!(body.starts_with(start), "{body}");
+            assert!(!body.contains("wasted"), "{body}");
+        }
+    }
+    #[test]
+    fn a_program_made_this_way_is_not_worth_reporting() {
+        let mut a = alert(vec![rewrite()]);
+        (a.reason, a.rewriting, a.a_day) = (None, true, Some(3_000_000_000));
+        a.known = vec![crate::index::Explanation {
+            publisher: "Acme".into(),
+            program: "a.exe".into(),
+            files: vec!["x.json".into()],
+            what: "Its open tabs.".into(),
+            avoidable: false,
+            fix: None,
+            cost: None,
+            link: "https://x".into(),
+        }];
+        assert!(!alert_text(&a).body.contains("reporting"));
+        a.known[0].avoidable = true;
+        assert!(alert_text(&a).body.contains("worth reporting"));
     }
 
     fn status(ok: bool, nearest: Option<Nearest>) -> Status {

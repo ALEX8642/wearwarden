@@ -176,6 +176,11 @@ impl Window {
         self.awake.last().copied().unwrap_or(0)
     }
 
+    /// Hours from the first one counted to the latest, asleep or not.
+    pub fn span(&self) -> u32 {
+        self.awake.first().map_or(0, |first| self.last() - first + 1)
+    }
+
     /// The first hour that still matters.
     pub fn since(&self) -> u32 {
         match self.awake.first() {

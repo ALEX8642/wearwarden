@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0 (alpha)
+- Alerts say whether your SSD is at risk: about how much of a typical 1 TB drive's rated life the writing would use in a
+  year. Waste that is no danger to the drive is still reported, and says so.
+- Top writers shows the same estimate for each program.
+
 ## 0.2.0 (alpha)
 - The tray icon shows the state: an amber dot while an alert waits, grey when nothing is being watched. Pointing at it
   says more, such as which program is closest to an alert.

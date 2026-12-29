@@ -191,6 +191,14 @@ impl Store {
         Ok(bytes.map_or(0, |b| b.max(0) as u64))
     }
 
+    /// The first day from `since` onwards with anything recorded.
+    pub fn first_day_since(&self, since: u32) -> Result<Option<u32>> {
+        self.0
+            .query_row("SELECT MIN(day) FROM writes WHERE day >= ?1", [since], |r| {
+                r.get(0)
+            })
+    }
+
     /// Every app's total from `since` onwards.
     pub fn totals_since(&self, since: u32) -> Result<Vec<(AppKey, u64)>> {
         let mut query = self.0.prepare(
