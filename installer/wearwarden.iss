@@ -80,10 +80,15 @@ function ProcessIdToSessionId(Process: DWORD; var Session: DWORD): Integer;
   external 'ProcessIdToSessionId@kernel32.dll stdcall';
 
 { Services run in session 0, people in the others. }
-function SilentOnDesktop: Boolean;
+function OnDesktop: Boolean;
 var Session: DWORD;
 begin
-  Result := WizardSilent and (ProcessIdToSessionId(GetCurrentProcessId, Session) <> 0) and (Session <> 0);
+  Result := (ProcessIdToSessionId(GetCurrentProcessId, Session) <> 0) and (Session <> 0);
+end;
+
+function SilentOnDesktop: Boolean;
+begin
+  Result := WizardSilent and OnDesktop;
 end;
 
 { "net stop" waits until the service has stopped; "sc stop" only asks. }
@@ -122,13 +127,13 @@ begin
 end;
 
 { Until the new version is in place: if setup ends before that, the old one goes on. }
-var Interrupted: Boolean;
+var Interrupted, TrayWasOpen: Boolean;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
   Interrupted := True;
-  Run('{sys}\taskkill.exe', '/F /IM wearwarden-tray.exe');
+  if Run('{sys}\taskkill.exe', '/F /IM wearwarden-tray.exe') then TrayWasOpen := True;
   if not ServiceStopped then
     Result := 'The WearWarden service could not be stopped. Restart Windows, then run this again.';
 end;
@@ -154,8 +159,12 @@ begin
 end;
 
 procedure DeinitializeSetup;
+var Code: Integer;
 begin
-  if Interrupted then Run('{sys}\sc.exe', 'start WearWarden');
+  if not Interrupted then exit;
+  Run('{sys}\sc.exe', 'start WearWarden');
+  if TrayWasOpen and OnDesktop then
+    ExecAsOriginalUser(ExpandConstant('{app}\wearwarden-tray.exe'), '', '', SW_SHOWNORMAL, ewNoWait, Code);
 end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);

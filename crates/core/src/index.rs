@@ -39,11 +39,9 @@ impl Explanation {
             .into_iter()
             .chain(&self.files);
         let texts = [Some(&self.what), self.fix.as_ref(), self.cost.as_ref()];
-        names.into_iter().all(|s| s.len() <= MAX_STRING)
-            && texts
-                .into_iter()
-                .flatten()
-                .all(|s| s.len() <= MAX_TEXT && !s.chars().any(char::is_control))
+        let plain = |s: &String, most: usize| s.len() <= most && !s.chars().any(char::is_control);
+        names.into_iter().all(|s| plain(s, MAX_STRING))
+            && texts.into_iter().flatten().all(|s| plain(s, MAX_TEXT))
             && self.link.starts_with(LINKS)
             && !self.link.contains("..")
     }
@@ -213,6 +211,8 @@ mod tests {
         assert!(parse_index(long.as_bytes()).is_err());
         let lines = explained(&format!("{LINKS}docs/x.md")).replace("Its log.", r"a\nb");
         assert!(parse_index(lines.as_bytes()).is_err());
+        let names = explained(&format!("{LINKS}docs/x.md")).replace("w-0.db", r"w-0.db\nAdvice");
+        assert!(parse_index(names.as_bytes()).is_err());
     }
     #[test]
     fn the_list_shipped_with_the_app_knows_what_was_measured() {
