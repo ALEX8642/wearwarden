@@ -51,6 +51,16 @@ The number goes up with every release from here on; the four alphas before it al
 - [x] After a silent install the tray starts, as winget needs.
 
 ## Next
+1. Compare WearWarden with the closest similar tools: slow rewriting, a fast runaway and a big normal download.
+   If another one catches the slow case, stays quiet on the download and is as light, this app is retired in its favour.
+   The list of known heavy writers stays either way.
+2. If it stays: a README section on which tool suits which goal, and where the others are the better pick.
+3. Say how much it matters. Each alert, and each row in Top writers, estimates the share of a drive's rated life the
+   program would use in a year, and says whether to worry. Wasteful but harmless is still worth reporting to the developer.
+   First guess at the levels: under 1% a year is fine, 1 to 10% is worth fixing, over 10% is urgent. Always worded as an
+   estimate: ratings differ, and what a program writes is not exactly what reaches the drive.
+
+On hold until the comparison is done:
 - A winget package.
 - "Share a summary", and a question after the first week.
 
