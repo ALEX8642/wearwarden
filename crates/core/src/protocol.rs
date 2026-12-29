@@ -63,7 +63,11 @@ pub enum Response {
     Text(Option<String>),
     Flag(bool),
     Apps(Vec<AppKey>),
-    Top(Vec<(AppKey, u64)>),
+    /// Who wrote the most, and over how many days that was.
+    Top {
+        apps: Vec<(AppKey, u64)>,
+        days: u32,
+    },
     Status(Status),
     Ok,
     Error(String),

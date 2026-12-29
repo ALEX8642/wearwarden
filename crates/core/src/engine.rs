@@ -63,6 +63,9 @@ pub struct Alert {
     /// What the community list says about these files. Filled in when asked for, never saved.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub known: Vec<Explanation>,
+    /// What it writes in a day of 24 hours, as far as is known now. Filled in when asked for, never saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub a_day: Option<u64>,
 }
 
 /// What one program wrote to files since the last tick.
@@ -311,6 +314,7 @@ impl Engine {
                 rewriting,
                 at_least: self.window.is_partial(),
                 known: Vec::new(),
+                a_day: None,
             });
         }
         // A snoozed day is no more normal than any other.
@@ -379,11 +383,24 @@ impl Engine {
             .map(|(_, _, nearest)| nearest)
     }
 
+    /// An alert is raised early in the day it is about, so this looks at how that day went on. Hours of
+    /// use can be spread over many days, and then a day has less rewriting than all of them together.
+    fn a_day(&self, alert: &Alert) -> u64 {
+        let that_day = self.total(&alert.app, alert.day).max(alert.today);
+        if !alert.rewriting {
+            return that_day;
+        }
+        let now: u64 = self.window.rewritten(&alert.app).values().sum();
+        let hours = u64::from(self.window.span().max(24));
+        that_day.max(alert.rewritten.max(now).saturating_mul(24) / hours)
+    }
+
     /// Alerts as the tray's user may see them.
     fn visible_alerts(&self) -> Vec<Alert> {
         let mut alerts = self.alerts.clone();
         for alert in &mut alerts {
             alert.known = self.index.known(&alert.app, &alert.rewrites);
+            alert.a_day = Some(self.a_day(alert));
         }
         for rewrite in alerts.iter_mut().flat_map(|a| a.rewrites.iter_mut()) {
             rewrite.path = redact_other_users(&rewrite.path, self.profile.as_deref());
@@ -481,7 +498,7 @@ impl Engine {
                 self.keep(EXCLUSIONS, &changes);
                 Response::Ok
             }
-            Request::GetTop => Response::Top(self.top(day.saturating_sub(6))),
+            Request::GetTop => self.top(day),
             Request::Update { .. } | Request::SilentUpdates | Request::GetStatus | Request::SetDebug(_) => {
                 Response::Error("handled by the service".into())
             }
@@ -532,7 +549,10 @@ impl Engine {
         )
     }
 
-    fn top(&self, since: u32) -> Vec<(AppKey, u64)> {
+    /// The last seven days, or fewer if nothing was recorded before.
+    fn top(&self, day: u32) -> Response {
+        let since = day.saturating_sub(6);
+        let first = self.store.first_day_since(since).unwrap_or_default();
         let mut totals: HashMap<AppKey, u64> = self
             .store
             .totals_since(since)
@@ -545,7 +565,10 @@ impl Engine {
         let mut top: Vec<_> = totals.into_iter().collect();
         top.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.program.cmp(&b.0.program)));
         top.truncate(15);
-        top
+        Response::Top {
+            apps: top,
+            days: day.saturating_sub(first.unwrap_or(day)) + 1,
+        }
     }
 
     fn share(&self, id: u64) -> Option<String> {
@@ -1099,8 +1122,9 @@ mod tests {
         let before = alerts(&mut e);
         drop(e);
         let mut e = disk.start();
-        assert_eq!(rewrite_in(&mut e, 246, FILE, 400 * MB), 0);
         assert_eq!(alerts(&mut e), before);
+        assert_eq!(rewrite_in(&mut e, 246, FILE, 400 * MB), 0);
+        assert_eq!(alerts(&mut e).len(), 1);
         answer(&mut e, Request::Expected, 10);
         drop(e);
         assert!(alerts(&mut disk.start()).is_empty());
@@ -1151,10 +1175,37 @@ mod tests {
     fn top_writers_are_ordered_by_total() {
         let mut e = engine();
         tick(&mut e, 10, 240, vec![wrote("a.exe", 5), wrote("b.exe", 9)]);
-        let Response::Top(top) = e.handle(Request::GetTop, 10) else {
-            panic!()
+        let top = |e: &mut Engine, day| match e.handle(Request::GetTop, day) {
+            Response::Top { apps, days } => (apps, days),
+            other => panic!("{other:?}"),
         };
-        assert_eq!(top, vec![(app("b.exe"), 9), (app("a.exe"), 5)]);
+        let both = vec![(app("b.exe"), 9), (app("a.exe"), 5)];
+        assert_eq!(top(&mut e, 10), (both.clone(), 1), "nothing is saved yet");
+        e.save();
+        assert_eq!(top(&mut e, 12), (both.clone(), 3), "days off count as days");
+        assert_eq!(top(&mut e, 16), (both, 7));
+        assert_eq!(top(&mut e, 17), (vec![], 1));
+    }
+    #[test]
+    fn what_a_day_amounts_to_follows_the_day_after_the_alert() {
+        let mut e = engine();
+        spike(&mut e, 10, 60 * GB);
+        assert_eq!(alerts(&mut e)[0].a_day, Some(60 * GB));
+        spike(&mut e, 10, 40 * GB);
+        assert_eq!(alerts(&mut e)[0].a_day, Some(100 * GB), "it went on");
+        spike(&mut e, 11, 5 * GB);
+        assert_eq!(alerts(&mut e)[0].a_day, Some(100 * GB), "its own day only");
+    }
+    #[test]
+    fn rewriting_spread_over_days_is_not_taken_for_one_day() {
+        let mut e = engine();
+        // Three hours an evening: six hours of use, but from the first to the last is 27 hours.
+        for hour in [258, 259, 260, 282, 283, 284] {
+            tick(&mut e, hour / 24, hour, vec![rewrote(hour, FILE, 450 * MB)]);
+        }
+        let a = &alerts(&mut e)[0];
+        assert_eq!((a.rewritten, a.today), (2_700 * MB, 1_350 * MB));
+        assert_eq!(a.a_day, Some(2_400 * MB));
     }
     #[test]
     fn an_app_that_rarely_runs_is_not_compared_to_zero() {

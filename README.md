@@ -14,6 +14,9 @@ Watches every file write and adds it up per program. It speaks up when a program
   or more in at least 6 of them. However long it has gone on, that never counts as normal; or
 - **writes far more than it usually does** in a day.
 
+Each alert also says whether it matters for your SSD: about how much of a typical 1 TB drive's rated life that writing
+would use in a year. Much of the waste is no danger to the drive, but still worth reporting to whoever makes the program.
+
 <p>
 <img src="docs/images/alert.png" width="330" alt="An alert with sample data: overlay.exe keeps saving the same files again and again, with the files and buttons to mark it expected, snooze or share">
 <img src="docs/images/top-writers.png" width="400" alt="Top writers with sample data: programs listed by how much they wrote in the last 7 days">

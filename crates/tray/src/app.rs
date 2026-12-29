@@ -82,7 +82,7 @@ fn list_excluded(menu: &Submenu, items: &mut Vec<(AppKey, CheckMenuItem)>) {
 
 pub fn show_top() {
     match ask(Request::GetTop) {
-        Some(Response::Top(top)) => top_window::show(&top),
+        Some(Response::Top { apps, days }) => top_window::show(&apps, days),
         _ => show_status(),
     }
 }

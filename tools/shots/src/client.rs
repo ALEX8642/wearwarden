@@ -64,6 +64,7 @@ pub fn alert(signed: bool) -> Alert {
             })
             .into_iter()
             .collect(),
+        a_day: Some(6_900_000_000),
     }
 }
 
@@ -78,7 +79,7 @@ pub fn ask(request: &Request) -> io::Result<Response> {
     Ok(match request {
         Request::GetAlerts => Response::Alerts(vec![alert(true)]),
         Request::GetStatus => Response::Status(Status {
-            version: "0.2.0".into(),
+            version: "0.3.0".into(),
             parts: ["trace", "pipe"].map(part).to_vec(),
             errors: Vec::new(),
             debug_log: None,
@@ -89,19 +90,22 @@ pub fn ask(request: &Request) -> io::Result<Response> {
              busy_day: 50 GB\nlocations: %LOCALAPPDATA%\\Example\\*.db\nrewrite_ratio: 50"
                 .into(),
         )),
-        Request::GetTop => Response::Top(vec![
-            (app("Valve Corp.", "steam.exe"), 105_215_459_293),
-            (app("Anthropic, PBC", "claude.exe"), 4_777_870_824),
-            (app("Valve Corp.", "steamwebhelper.exe"), 2_626_576_268),
-            (app("Microsoft Windows Publisher", "svchost.exe"), 1_755_247_702),
-            (app("Intel Corporation", "esrv_svc.exe"), 1_657_324_088),
-            (app("Google LLC", "chrome.exe"), 954_099_516),
-            (app("Microsoft Windows", "tiworker.exe"), 650_256_615),
-            (app("Microsoft Windows", "msmpeng.exe"), 611_600_641),
-            (app("", "some-long-unsigned-program-name-tool.exe"), 280_000_000),
-            (app("Microsoft Corporation", "msedge.exe"), 201_332_543),
-            (app("DEVOLUTIONS INC.", "unigetui.exe"), 84_823_968),
-        ]),
+        Request::GetTop => Response::Top {
+            days: 7,
+            apps: vec![
+                (app("Valve Corp.", "steam.exe"), 105_215_459_293),
+                (app("Anthropic, PBC", "claude.exe"), 4_777_870_824),
+                (app("Valve Corp.", "steamwebhelper.exe"), 2_626_576_268),
+                (app("Microsoft Windows Publisher", "svchost.exe"), 1_755_247_702),
+                (app("Intel Corporation", "esrv_svc.exe"), 1_657_324_088),
+                (app("Google LLC", "chrome.exe"), 954_099_516),
+                (app("Microsoft Windows", "tiworker.exe"), 650_256_615),
+                (app("Microsoft Windows", "msmpeng.exe"), 611_600_641),
+                (app("", "some-long-unsigned-program-name-tool.exe"), 280_000_000),
+                (app("Microsoft Corporation", "msedge.exe"), 201_332_543),
+                (app("DEVOLUTIONS INC.", "unigetui.exe"), 84_823_968),
+            ],
+        },
         _ => Response::Ok,
     })
 }
