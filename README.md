@@ -67,8 +67,7 @@ If yours blocks it, please [tell me](https://github.com/ALEX8642/wearwarden/issu
 
 From 0.4.0 on, the app says when there is a new version and the tray menu links to it. To have updates install by
 themselves, tick "Install updates automatically" in the installer; you can run it again later to change that. The
-service installs only packages signed with the project's own key, which is separate from code signing. Versions before
-0.4.0 do not announce new ones, so check the releases page.
+service installs only packages signed with the project's own key, which is separate from code signing.
 
 It takes at least 6 hours of use to notice rewriting, and a week to learn what is a normal amount. Uninstall it from Windows Settings like any other program.
 
