@@ -137,7 +137,7 @@ On Windows, the service tests need an elevated prompt. Installer: `cargo build -
 Signing is done by the owner on their own machine (`crates/core/examples/release_sign.rs`).
 Set the repository variable `UPDATE_KEY` to the public key; without it, silent updates are refused.
 Push a tag such as `v0.2.0`: GitHub builds the installer and makes a draft release. Attach
-the installer's `.sig`, read it over and publish.
+the installer's `.sig`, read it over and publish. A published release cannot be changed, so the `.sig` must be there first.
 
 ## Licence
 
