@@ -16,7 +16,7 @@ use wearwarden_core::{
     engine::Alert,
     logo,
     present::{status_text, tray_state, TrayState},
-    protocol::{Request, Response},
+    protocol::{Request, Response, Status},
     recorder,
     rules::Sensitivity,
     sample::AppKey,
@@ -25,6 +25,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetMessageW, SetTimer, TranslateMessage, MSG,
 };
 
+const RELEASE: &str = "https://github.com/ALEX8642/wearwarden/releases/tag/v";
 const POLL: Duration = Duration::from_secs(30);
 
 fn notify(text: &str) {
@@ -183,7 +184,7 @@ pub fn run() {
         });
     built.expect("tray menu");
     let tray = TrayIconBuilder::new()
-        .with_menu(Box::new(menu))
+        .with_menu(Box::new(menu.clone()))
         .with_tooltip("WearWarden")
         .with_icon(icon(TrayState::Watching))
         .build()
@@ -192,8 +193,12 @@ pub fn run() {
     ask_about_reports(&shared);
     auto_reports.set_checked(shared.lock().is_ok_and(|s| s.auto_reports == Some(true)));
 
-    let worker = shared.clone();
-    std::thread::spawn(move || download::run(worker, notify));
+    let available = Arc::new(Mutex::new(None));
+    let (worker, found) = (shared.clone(), available.clone());
+    std::thread::spawn(move || download::run(worker, found, notify));
+    let get_update = MenuItem::new("", true, None);
+    let mut offered: Option<String> = None;
+    let installed = system::Installed::now();
 
     let mut announced = HashSet::new();
     let mut polled: Option<Instant> = None;
@@ -222,6 +227,21 @@ pub fn run() {
             if misses == 2 {
                 recorder::fault(Code::ServiceUnreachable, system::service_state());
             }
+            // An update nobody watched replaced this program: go on as the new one.
+            let updated = |s: &Status| s.version != env!("CARGO_PKG_VERSION");
+            if status.as_ref().is_some_and(updated) && installed.start_if_replaced() {
+                break;
+            }
+            let latest = available.lock().map_or(None, |a| a.clone());
+            if latest != offered {
+                get_update.set_text(format!(
+                    "Get WearWarden {}\u{2026}",
+                    latest.as_deref().unwrap_or("")
+                ));
+                if offered.is_some() || menu.insert(&get_update, 0).is_ok() {
+                    offered = latest;
+                }
+            }
             debug.set_checked(debug_until.is_some_and(|until| Instant::now() < until));
             let found = alerts();
             if misses != 1 {
@@ -248,7 +268,11 @@ pub fn run() {
             continue;
         };
         let id = event.id();
-        if id == open_alerts.id() {
+        if id == get_update.id() {
+            if let Some(version) = &offered {
+                dialog::open(&format!("{RELEASE}{version}"));
+            }
+        } else if id == open_alerts.id() {
             let found = alerts();
             if found.is_empty() {
                 dialog::info("No alerts", "Nothing has been writing more than it should.");

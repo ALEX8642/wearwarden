@@ -6,11 +6,12 @@ use crate::{
     index::{parse_index, Exclusions, Explanation, Index},
     meter::Rewritten,
     paths::known_folders,
+    places::{Place, Places},
     protocol::{Nearest, Request, Response},
     rules::{is_rewriting, judge, Reason, Sensitivity, IN_AN_HOUR, REWRITING_HOURS, REWRITING_TOTAL},
     sample::AppKey,
     scrub::{scrub_path, share_text, Signature},
-    store::{Store, KEEP_DAYS},
+    store::{error_number, Store, KEEP_DAYS},
     window::{Kept, Rewrite, Window},
 };
 use serde::{Deserialize, Serialize};
@@ -22,6 +23,10 @@ const MAX_ALERTS: usize = 50;
 const MAX_FILES: usize = 20;
 /// Bytes rewritten before a file is named in an alert about how much was written.
 const WORTH_NAMING: u64 = 100_000_000;
+/// Folders named in an alert about how much was written.
+const MAX_PLACES: usize = 3;
+/// Programs whose folders are remembered. Those that wrote least make room.
+const MOST_PLACED: usize = 200;
 /// Days of an app's own history before its "normal" is quoted.
 const TYPICAL_AFTER: usize = 7;
 // What is kept across restarts, by name.
@@ -44,6 +49,9 @@ pub struct Alert {
     pub typical: Option<u64>,
     pub reason: Option<Reason>,
     pub rewrites: Vec<Rewrite>,
+    /// Where most of it went, if how much it wrote is news.
+    #[serde(default)]
+    pub places: Vec<Place>,
     /// What the system drive says it has written in its life, if it can be read.
     #[serde(default)]
     pub drive_total: Option<u64>,
@@ -74,6 +82,7 @@ pub struct Activity {
     pub app: AppKey,
     pub written: u64,
     pub rewritten: Vec<Rewritten>,
+    pub places: Places,
 }
 
 /// Looked up only when there is something to say.
@@ -102,6 +111,9 @@ impl Raised {
     }
 }
 
+/// What failed, and SQLite's number for why.
+pub type Fault = (Code, Option<i32>);
+
 pub struct Engine {
     store: Store,
     exclusions: Exclusions,
@@ -111,6 +123,8 @@ pub struct Engine {
     window: Window,
     day: u32,
     unsaved: HashMap<AppKey, u64>,
+    /// Where each program wrote today. In memory only.
+    places: HashMap<AppKey, Places>,
     raised: HashMap<AppKey, Raised>,
     /// Days that are not normal for an app, until that is saved.
     odd: Vec<(AppKey, u32)>,
@@ -121,7 +135,7 @@ pub struct Engine {
     profile: Option<String>,
     saves: u64,
     /// The last thing that failed, until the service records it.
-    fault: Cell<Option<Code>>,
+    fault: Cell<Option<Fault>>,
 }
 
 impl Engine {
@@ -135,6 +149,7 @@ impl Engine {
             window: Window::default(),
             day: 0,
             unsaved: HashMap::new(),
+            places: HashMap::new(),
             raised: HashMap::new(),
             odd: Vec::new(),
             alerts: Vec::new(),
@@ -173,8 +188,8 @@ impl Engine {
     }
 
     fn keep(&self, name: &str, value: &str) {
-        if self.store.keep(name, value).is_err() {
-            self.fault.set(Some(Code::Save));
+        if let Err(e) = self.store.keep(name, value) {
+            self.fault.set(Some((Code::Save, error_number(&e))));
         }
     }
 
@@ -184,7 +199,7 @@ impl Engine {
         self.exclusions = Exclusions(kept.chain(add).cloned().collect());
     }
 
-    pub fn take_fault(&mut self) -> Option<Code> {
+    pub fn take_fault(&mut self) -> Option<Fault> {
         self.fault.take()
     }
 
@@ -224,11 +239,12 @@ impl Engine {
             if self.day != 0 {
                 self.alerts.retain(|a| a.day >= day.saturating_sub(KEEP_DAYS));
                 self.save();
-                if self.store.prune(day).is_err() {
-                    self.fault.set(Some(Code::Save));
+                if let Err(e) = self.store.prune(day) {
+                    self.fault.set(Some((Code::Save, error_number(&e))));
                 }
             }
             self.day = day;
+            self.places.clear();
             self.raised
                 .retain(|_, r| r.volume == day || r.rewriting_lately(hour));
         }
@@ -239,6 +255,7 @@ impl Engine {
             for file in &a.rewritten {
                 self.window.add(&a.app, file);
             }
+            self.place(&a.app, a.places);
             active.push(a.app);
         }
         active.sort_by(|a, b| (&a.program, &a.publisher).cmp(&(&b.program, &b.publisher)));
@@ -247,6 +264,18 @@ impl Engine {
             .iter()
             .filter(|app| self.consider(app, hour, facts))
             .count()
+    }
+
+    fn place(&mut self, app: &AppKey, new: Places) {
+        if new == Places::default() {
+            return;
+        }
+        if self.places.len() >= MOST_PLACED && !self.places.contains_key(app) {
+            let mut totals: Vec<u64> = self.places.values().map(Places::total).collect();
+            let middle = *totals.select_nth_unstable(MOST_PLACED / 2).1;
+            self.places.retain(|_, p| p.total() > middle);
+        }
+        self.places.entry(app.clone()).or_default().absorb(new);
     }
 
     /// Raise an alert if this program deserves one that it has not had lately.
@@ -265,14 +294,20 @@ impl Engine {
             return false;
         }
         let today = self.total(app, day);
-        let (Ok(snoozed), Ok(expected), Some(history)) = (
-            self.store.is_snoozed(app, day),
-            self.store.is_expected(app, day, today),
-            self.history(app, day),
-        ) else {
-            // Without the history there is nothing to judge against, or to say what was accepted.
-            self.fault.set(Some(Code::History));
-            return false;
+        let known = (|| {
+            Ok((
+                self.store.is_snoozed(app, day)?,
+                self.store.is_expected(app, day, today)?,
+                self.store.history(app, day)?,
+            ))
+        })();
+        let (snoozed, expected, history) = match known {
+            Ok(known) => known,
+            Err(e) => {
+                // Without the history there is nothing to judge against, or to say what was accepted.
+                self.fault.set(Some((Code::History, error_number(&e))));
+                return false;
+            }
         };
         reason = reason.filter(|_| !expected);
         if reason.is_none() && (snoozed || !rewriting) {
@@ -300,6 +335,8 @@ impl Engine {
             }
             let id = self.next_id;
             self.next_id += 1;
+            let places = self.places.get(app).filter(|_| reason.is_some());
+            let places = places.map(|p| p.top(MAX_PLACES)).unwrap_or_default();
             self.push_alert(Alert {
                 id,
                 app: app.clone(),
@@ -307,6 +344,7 @@ impl Engine {
                 typical: percentile(&history, 50).filter(|_| history.len() >= TYPICAL_AFTER),
                 reason,
                 rewrites,
+                places,
                 drive_total: facts.drive_total,
                 day,
                 rewritten: hours.values().sum(),
@@ -333,6 +371,7 @@ impl Engine {
             let mut taken = false;
             if new.reason.is_none() && old.reason.is_some() {
                 new.reason = old.reason;
+                new.places = old.places;
                 taken = true;
                 if old.day != new.day {
                     (new.day, new.today, new.typical) = (old.day, old.today, old.typical);
@@ -401,6 +440,15 @@ impl Engine {
         for alert in &mut alerts {
             alert.known = self.index.known(&alert.app, &alert.rewrites);
             alert.a_day = Some(self.a_day(alert));
+            for place in &mut alert.places {
+                let hide = |path: &str| redact_other_users(path, self.profile.as_deref());
+                // The file can be in folders further down, which are as private.
+                let path = format!("{}{}", place.folder, place.file);
+                if hide(&path) != path {
+                    place.file = place.file.rsplit('\\').next().unwrap_or_default().into();
+                }
+                place.folder = hide(&place.folder);
+            }
         }
         for rewrite in alerts.iter_mut().flat_map(|a| a.rewrites.iter_mut()) {
             rewrite.path = redact_other_users(&rewrite.path, self.profile.as_deref());
@@ -437,8 +485,8 @@ impl Engine {
             also(store)
         });
         // Anything that fails to save stays in memory for next time.
-        if saved.is_err() {
-            self.fault.set(Some(Code::Save));
+        if let Err(e) = saved {
+            self.fault.set(Some((Code::Save, error_number(&e))));
             return false;
         }
         self.unsaved.clear();
@@ -477,6 +525,7 @@ impl Engine {
                 self.odd.clear();
                 self.alerts.clear();
                 self.window.clear();
+                self.places.clear();
                 self.raised.clear();
                 match self.store.delete_all() {
                     Ok(()) => Response::Ok,
@@ -530,8 +579,8 @@ impl Engine {
 
     fn history(&self, app: &AppKey, before: u32) -> Option<Vec<u64>> {
         let history = self.store.history(app, before);
-        if history.is_err() {
-            self.fault.set(Some(Code::History));
+        if let Err(e) = &history {
+            self.fault.set(Some((Code::History, error_number(e))));
         }
         history.ok()
     }
@@ -638,6 +687,7 @@ mod tests {
             app: app(name),
             written,
             rewritten: vec![],
+            places: Places::default(),
         }
     }
     fn rewrote(hour: u32, path: &str, bytes: u64) -> Activity {
@@ -650,6 +700,7 @@ mod tests {
                 bytes,
                 hour,
             }],
+            places: Places::default(),
         }
     }
     fn open(exclusions: Vec<AppKey>) -> Engine {
@@ -934,7 +985,7 @@ mod tests {
         // Reading the history needs the table too, so only the saving fails.
         sql("CREATE VIEW odd AS SELECT * FROM away");
         assert_eq!(spike(&mut e, 10, 60 * GB), 1);
-        assert_eq!(e.take_fault(), Some(Code::Save));
+        assert_eq!(e.take_fault(), Some((Code::Save, Some(1))));
         sql("DROP VIEW odd; ALTER TABLE away RENAME TO odd");
         assert!(e.save());
         assert_eq!(e.history(&app("a.exe"), 11), Some(vec![]));
@@ -979,13 +1030,65 @@ mod tests {
         let mut e = disk.start();
         disk.break_table("writes");
         assert_eq!(spike(&mut e, 10, 60 * GB), 0);
-        assert_eq!(e.take_fault(), Some(Code::History));
+        assert_eq!(e.take_fault(), Some((Code::History, Some(1))));
         assert_eq!(rewrite(&mut e, 10, FILE), 0);
-        assert_eq!(e.take_fault(), Some(Code::History));
+        assert_eq!(e.take_fault(), Some((Code::History, Some(1))));
         assert!(alerts(&mut e).is_empty());
         e.save();
-        assert_eq!(e.take_fault(), Some(Code::Save));
+        assert_eq!(e.take_fault(), Some((Code::Save, Some(1))));
         assert_eq!(e.take_fault(), None);
+    }
+    /// Write this much to a file.
+    fn wrote_to(path: &str, bytes: u64) -> Activity {
+        let mut a = wrote("a.exe", bytes);
+        a.places.add(path, bytes);
+        a
+    }
+    fn folders(e: &mut Engine) -> Vec<String> {
+        let places = alerts(e).remove(0).places.into_iter();
+        places.map(|p| format!("{}{}", p.folder, p.file)).collect()
+    }
+    #[test]
+    fn an_alert_about_how_much_says_where_it_went_today() {
+        let mut e = engine();
+        tick(&mut e, 9, 9 * 24, vec![wrote_to(r"C:\Yesterday\x", 40 * GB)]);
+        tick(&mut e, 10, 240, vec![wrote_to(r"C:\Acme\big.db", 40 * GB)]);
+        let other = wrote_to(r"C:\Users\bob\App\x.tmp", 20 * GB);
+        assert_eq!(tick(&mut e, 10, 240, vec![other]), 1);
+        assert_eq!(
+            folders(&mut e),
+            [r"C:\Acme\big.db", r"C:\Users\(another user)\x.tmp"]
+        );
+        // An alert about rewriting takes the place of this one, and keeps what it said.
+        assert_eq!(rewrite(&mut e, 10, FILE), 1);
+        assert_eq!(folders(&mut e).len(), 2);
+    }
+    #[test]
+    fn folders_of_other_users_stay_hidden_when_counted_together() {
+        let mut e = engine();
+        e.set_profile(Some(r"C:\Users\me".into()));
+        let files = (0..20).map(|n| wrote_to(&format!(r"C:\Users\user{n}\Secret\x.db"), 3 * GB));
+        assert_eq!(tick(&mut e, 10, 240, files.collect()), 1);
+        assert_eq!(folders(&mut e), [r"C:\Users\x.db"]);
+    }
+    #[test]
+    fn an_alert_about_rewriting_alone_names_files_and_not_folders() {
+        let mut e = engine();
+        tick(&mut e, 10, 240, vec![wrote_to(r"C:\Acme\big.db", GB)]);
+        assert_eq!(rewrite(&mut e, 10, FILE), 1);
+        assert!(alerts(&mut e)[0].places.is_empty());
+    }
+    #[test]
+    fn many_programs_do_not_fill_memory_or_hide_the_worst() {
+        let mut e = engine();
+        for n in 0..2_000 {
+            let mut small = wrote_to(r"C:\s", MB);
+            small.app = app(&format!("{n}.exe"));
+            tick(&mut e, 10, 240, vec![small, wrote_to(r"C:\Acme\big.db", 20 * MB)]);
+            assert!(e.places.len() <= MOST_PLACED);
+        }
+        spike(&mut e, 10, 20 * GB);
+        assert_eq!(folders(&mut e), [r"C:\Acme\big.db"]);
     }
     #[test]
     fn an_alert_stays_when_its_answer_cannot_be_saved() {

@@ -2,6 +2,11 @@
 
 # WearWarden
 
+[![CI](https://github.com/ALEX8642/wearwarden/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ALEX8642/wearwarden/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/ALEX8642/wearwarden?include_prereleases&label=release)](https://github.com/ALEX8642/wearwarden/releases)
+[![Downloads](https://img.shields.io/github/downloads/ALEX8642/wearwarden/total)](https://github.com/ALEX8642/wearwarden/releases)
+[![Licence: MIT](https://img.shields.io/github/license/ALEX8642/wearwarden?label=licence)](LICENSE)
+
 Warns when a program is silently wasting SSD writes on Windows.
 
 > **Alpha.** It has run on very few PCs. Expect missed cases and the odd false alarm, and please
@@ -12,7 +17,7 @@ Warns when a program is silently wasting SSD writes on Windows.
 Watches every file write and adds it up per program. It speaks up when a program
 - **keeps saving the same files again and again**: at least 2 GB in the last 24 hours the PC was on, with 50 MB
   or more in at least 6 of them. However long it has gone on, that never counts as normal; or
-- **writes far more than it usually does** in a day.
+- **writes far more than it usually does** in a day. The alert lists the folders most of it went to.
 
 Each alert also says whether it matters for your SSD: about how much of a typical 1 TB drive's rated life that writing
 would use in a year. Much of the waste is no danger to the drive, but still worth reporting to whoever makes the program.
@@ -53,8 +58,12 @@ For 64-bit Windows 11. Get the installer from
 
 It is not code-signed, because certificates cost money, so Windows warns about an unknown
 publisher. The SHA-256 of each installer is on its release page; compare it with
-`Get-FileHash` in PowerShell, or build it yourself. Alphas are not announced in the app, so check
-the releases page for new ones.
+`Get-FileHash` in PowerShell, or build it yourself.
+
+From 0.4.0 on, the app says when there is a new version and the tray menu links to it. To have updates install by
+themselves, tick "Install updates automatically" in the installer; you can run it again later to change that. The
+service installs only packages signed with the project's own key, which is separate from code signing. Versions before
+0.4.0 do not announce new ones, so check the releases page.
 
 It takes at least 6 hours of use to notice rewriting, and a week to learn what is a normal amount. Uninstall it from Windows Settings like any other program.
 
@@ -62,7 +71,7 @@ It takes at least 6 hours of use to notice rewriting, and a week to learn what i
 
 - Daily write totals per program, kept 90 days, and how much it rewrote in each of the last 24 hours of
   use. Only admins can read them. Alerts you have not answered are kept there too, with the paths of the
-  files they name, and so are the files you marked as expected. To name files, the service sees the path of
+  files and folders they name, and so are the files you marked as expected. To name files, the service sees the path of
   every file that is opened, and keeps the rest in memory only. File contents are never read.
 - The community list and update check are downloads you can turn off.
 - Error reports are the only thing the app sends itself. Automatic ones are off unless you say yes,
@@ -128,7 +137,7 @@ On Windows, the service tests need an elevated prompt. Installer: `cargo build -
 Signing is done by the owner on their own machine (`crates/core/examples/release_sign.rs`).
 Set the repository variable `UPDATE_KEY` to the public key; without it, silent updates are refused.
 Push a tag such as `v0.2.0`: GitHub builds the installer and makes a draft release. Attach
-the installer's `.sig`, read it over and publish.
+the installer's `.sig`, read it over and publish. A published release cannot be changed, so the `.sig` must be there first.
 
 ## Licence
 

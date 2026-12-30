@@ -14,6 +14,11 @@ fn publisher(app: &AppKey) -> &str {
     app.publisher.as_deref().unwrap_or("")
 }
 
+/// SQLite's own number for what went wrong, such as 13 for a full disk.
+pub fn error_number(e: &rusqlite::Error) -> Option<i32> {
+    e.sqlite_error().map(|e| e.extended_code.get())
+}
+
 fn int(bytes: u64) -> i64 {
     i64::try_from(bytes).unwrap_or(i64::MAX)
 }

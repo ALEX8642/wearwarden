@@ -125,6 +125,17 @@ pub fn alert_text(alert: &Alert) -> AlertText {
     if let Some(more @ 1..) = alert.rewrites.len().checked_sub(LISTED) {
         body.push(format!("  \u{2022}  and {more} more"));
     }
+    if !alert.places.is_empty() {
+        body.push("\nWhere most of it went:".into());
+    }
+    for p in &alert.places {
+        let mostly = if p.file_written > p.written / 2 {
+            format!(", mostly {}", p.file)
+        } else {
+            String::new()
+        };
+        body.push(format!("  \u{2022}  {}: {}{mostly}", p.folder, size(p.written)));
+    }
     for known in &alert.known {
         let why = if known.avoidable {
             "Most of this writing looks avoidable."
@@ -382,7 +393,7 @@ mod tests {
         let (heading, _, well) = status_text(None, &[]);
         assert!(heading.contains("not answering") && !well);
     }
-    use crate::{engine::Alert, rules::Reason, sample::AppKey, window::Rewrite};
+    use crate::{engine::Alert, places::Place, rules::Reason, sample::AppKey, window::Rewrite};
 
     fn alert(rewrites: Vec<Rewrite>) -> Alert {
         Alert {
@@ -395,6 +406,7 @@ mod tests {
             typical: Some(200_000_000),
             reason: Some(Reason::AboveOwnNormal),
             rewrites,
+            places: vec![],
             drive_total: None,
             day: 0,
             rewritten: 0,
@@ -443,6 +455,20 @@ mod tests {
         assert!(text.body.contains("wrote at least 2.4 GB over"), "{}", text.body);
         assert!(text.body.contains("x.json: at least 30 GB into"), "{}", text.body);
         assert!(!text.body.contains("normally"), "{}", text.body);
+    }
+    #[test]
+    fn an_alert_about_how_much_lists_the_folders_and_a_file_that_stands_out() {
+        let mut a = alert(vec![]);
+        assert!(!alert_text(&a).body.contains("Where"));
+        let place = |file_written| {
+            let mut place = Place::new(r"C:\Acme\big.db", file_written);
+            place.written = 30_000_000_000;
+            place
+        };
+        a.places = vec![place(20_000_000_000), place(1_000_000_000)];
+        let body = alert_text(&a).body;
+        let listed = "\nWhere most of it went:\n  \u{2022}  C:\\Acme\\: 30 GB, mostly big.db\n  \u{2022}  C:\\Acme\\: 30 GB";
+        assert!(body.ends_with(listed), "{body}");
     }
     #[test]
     fn the_alert_window_names_files_and_keeps_their_folders_apart() {

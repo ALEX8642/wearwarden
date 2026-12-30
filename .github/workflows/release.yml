@@ -24,7 +24,8 @@ jobs:
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           grep -q "#define Version \"$version\"" installer/wearwarden.iss || { echo "installer has another version"; exit 1; }
           if [ "$GITHUB_REF_TYPE" = tag ]; then
-            case "$GITHUB_REF_NAME" in "v$version"|"v$version"-*) ;; *) echo "tag is not $version"; exit 1;; esac
+            # Nothing after the number: the app could not tell which of two such releases is newer.
+            [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "tag is not v$version"; exit 1; }
           fi
           [ -n "$REPORT_URL" ] || { echo "the REPORT_URL variable is not set"; exit 1; }
       - run: cargo test --locked
@@ -65,6 +66,5 @@ jobs:
             echo
             echo "Built by GitHub from this tag. To check: \`gh attestation verify $setup -R $GH_REPO\`"
           } > notes.md
-          case "$GITHUB_REF_NAME" in *-*) pre=--prerelease;; *) pre=;; esac
-          gh release create "$GITHUB_REF_NAME" "$setup" --draft $pre --verify-tag \
+          gh release create "$GITHUB_REF_NAME" "$setup" --draft --verify-tag \
             --title "WearWarden ${GITHUB_REF_NAME#v}" --notes-file notes.md

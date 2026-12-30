@@ -45,6 +45,7 @@ pub fn alert(signed: bool) -> Alert {
                 2_400_000,
             ),
         ],
+        places: vec![],
         drive_total: Some(18_700_000_000_000),
         day: 0,
         rewritten: 6_430_000_000,
@@ -79,7 +80,7 @@ pub fn ask(request: &Request) -> io::Result<Response> {
     Ok(match request {
         Request::GetAlerts => Response::Alerts(vec![alert(true)]),
         Request::GetStatus => Response::Status(Status {
-            version: "0.3.0".into(),
+            version: "0.4.0".into(),
             parts: ["trace", "pipe"].map(part).to_vec(),
             errors: Vec::new(),
             debug_log: None,

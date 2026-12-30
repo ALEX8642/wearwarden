@@ -1,4 +1,5 @@
-//! The two facts a report needs from Windows.
+//! What the tray needs to know from Windows about itself and its service.
+use std::{path::PathBuf, time::SystemTime};
 use windows_sys::{
     Wdk::System::SystemServices::RtlGetVersion,
     Win32::System::{Services::*, SystemInformation::OSVERSIONINFOW},
@@ -31,5 +32,24 @@ pub fn service_state() -> Option<i32> {
             0 => status.dwCurrentState as i32,
             code => code as i32,
         })
+    }
+}
+
+/// This program's file as it was when it started.
+pub struct Installed(Option<(PathBuf, SystemTime)>);
+
+impl Installed {
+    pub fn now() -> Self {
+        let path = std::env::current_exe().ok();
+        Self(path.and_then(|path| Some((path.clone(), std::fs::metadata(path).ok()?.modified().ok()?))))
+    }
+
+    /// Start the program that took this one's place, if one did.
+    pub fn start_if_replaced(&self) -> bool {
+        let Some((path, before)) = &self.0 else {
+            return false;
+        };
+        let now = std::fs::metadata(path).and_then(|m| m.modified());
+        now.is_ok_and(|now| now != *before) && std::process::Command::new(path).spawn().is_ok()
     }
 }

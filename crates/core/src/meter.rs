@@ -1,4 +1,5 @@
 //! Adds up what programs write to files, and how much of it only replaced what was there.
+use crate::places::Places;
 use std::{collections::HashMap, mem, sync::Arc};
 
 /// A file counts as rewritten once this many times its size was written to it.
@@ -26,6 +27,8 @@ struct Part {
     end: u64,
     /// Bytes already handed out as rewritten.
     counted: u64,
+    /// Bytes already added to the program's folders.
+    placed: u64,
 }
 
 #[derive(Debug)]
@@ -56,12 +59,29 @@ impl File {
             p.bytes = p.bytes.saturating_add(part.bytes);
             p.end = p.end.max(part.end);
             p.counted = p.counted.saturating_add(part.counted);
+            p.placed = p.placed.saturating_add(part.placed);
             return;
         }
         if self.parts.len() >= MOST_PARTS {
             self.parts.remove(0);
         }
         self.parts.push(part);
+    }
+
+    /// Add what was written since the last time to the folders of the programs that did.
+    fn place(&mut self, places: &mut HashMap<Program, Places>) {
+        for at in 0..self.parts.len() {
+            let new = self.parts[at].bytes - self.parts[at].placed;
+            if new == 0 {
+                continue;
+            }
+            self.parts[at].placed = self.parts[at].bytes;
+            let mut program = self.parts[at].program.clone();
+            if places.len() >= MOST_PROGRAMS && !places.contains_key(&program) {
+                program = OTHERS.into();
+            }
+            places.entry(program).or_default().add(&self.path, new);
+        }
     }
 }
 
@@ -80,6 +100,8 @@ pub struct Drained {
     pub program: Program,
     pub written: u64,
     pub rewritten: Vec<Rewritten>,
+    /// Where it went, as far as the files are known.
+    pub places: Places,
 }
 
 #[derive(Debug, Default)]
@@ -87,6 +109,8 @@ pub struct Meter {
     files: HashMap<String, File>,
     /// Bytes per program not handed out yet.
     written: HashMap<Program, u64>,
+    /// The folders those went to.
+    places: HashMap<Program, Places>,
     /// Where files went that were renamed since the last drain.
     renamed: HashMap<String, String>,
 }
@@ -131,6 +155,7 @@ impl Meter {
             bytes,
             end,
             counted: 0,
+            placed: 0,
         });
     }
 
@@ -161,7 +186,9 @@ impl Meter {
     pub fn drain(&mut self, since: u32) -> Vec<Drained> {
         self.renamed.clear();
         let mut rewritten: HashMap<Program, Vec<Rewritten>> = HashMap::new();
+        let mut placed = mem::take(&mut self.places);
         self.files.retain(|_, file| {
+            file.place(&mut placed);
             file.parts.retain(|p| p.hour >= since);
             if file.is_rewritten() {
                 let size = file.size().max(1);
@@ -190,6 +217,7 @@ impl Meter {
                 continue;
             }
             drained.push(Drained {
+                places: placed.remove(&program).unwrap_or_default(),
                 program,
                 written,
                 rewritten,
@@ -199,12 +227,18 @@ impl Meter {
             program,
             written: 0,
             rewritten,
+            places: Places::default(),
         }));
+        placed.retain(|program, _| self.written.contains_key(program));
+        self.places = placed;
         drained
     }
 
     /// Forget at least half the files, those least rewritten first, so this runs rarely.
     fn make_room(&mut self) {
+        for file in self.files.values_mut() {
+            file.place(&mut self.places);
+        }
         let excess = |f: &File| f.written().saturating_sub(f.size());
         let mut all: Vec<u64> = self.files.values().map(excess).collect();
         let middle = all.len() / 2;
@@ -264,6 +298,35 @@ mod tests {
         again(&mut m, &a, X, 2, 2);
         assert_eq!(total(&m.drain(0), "a"), (2 * MB, 2 * MB));
         assert!(m.drain(0).is_empty());
+    }
+    #[test]
+    fn every_byte_is_placed_once_even_when_files_are_forgotten_or_renamed() {
+        let (mut m, a) = (Meter::default(), program("a"));
+        let mut places = Places::default();
+        for n in 0..50_000u32 {
+            m.write(&a, &format!(r"C:\Temp\{n}"), MB, Some(MB), n / 1_000);
+            m.write(&a, r"C:\new.tmp", MB, Some(MB), 1);
+            m.rename(r"C:\new.tmp", r"C:\a.json");
+            if n % 7_000 == 0 {
+                m.drain(0).into_iter().for_each(|d| places.absorb(d.places));
+            }
+        }
+        m.drain(0).into_iter().for_each(|d| places.absorb(d.places));
+        let top: Vec<_> = places.top(3).into_iter().map(|p| (p.folder, p.written)).collect();
+        assert_eq!(
+            top,
+            [(r"C:\".into(), 50_000 * MB), (r"C:\Temp\".into(), 50_000 * MB)]
+        );
+        assert!(m.places.is_empty());
+    }
+    #[test]
+    fn countless_programs_do_not_fill_memory() {
+        let mut m = Meter::default();
+        for n in 0..60_000 {
+            m.write(&program(&format!("{n}")), &format!(r"C:\{n}"), MB, Some(MB), 1);
+            assert!(m.places.len() <= MOST_PROGRAMS + 1);
+        }
+        assert!(m.drain(0).len() <= MOST_PROGRAMS + 1);
     }
     #[test]
     fn small_amounts_are_not_rewriting() {
