@@ -376,9 +376,10 @@ impl Engine {
                 self.store.is_snoozed(app, day)?,
                 self.store.is_expected(app, day, today)?,
                 self.store.history(app, day)?,
+                self.store.odd_days(app, *habit_days(day).start())?,
             ))
         })();
-        let (snoozed, expected, history) = match known {
+        let (snoozed, expected, history, odd) = match known {
             Ok(known) => known,
             Err(e) => {
                 // Without the history there is nothing to judge against, or to say what was accepted.
@@ -387,6 +388,15 @@ impl Engine {
             }
         };
         reason = reason.filter(|_| !expected);
+        if reason.is_some_and(|r| r != Reason::DailyCap) && !odd.iter().any(|d| *d < day) {
+            // One unusual day may be a large job. A second within a week is worth a word.
+            reason = None;
+            let mark = (app.clone(), day);
+            if !odd.contains(&day) && !self.odd.contains(&mark) {
+                self.odd.push(mark);
+                self.save();
+            }
+        }
         if reason.is_none() && (snoozed || !rewriting) {
             return false;
         }
@@ -1311,7 +1321,7 @@ mod tests {
                 answer(&mut e, Request::Snooze, day);
             }
         }
-        assert_eq!(raised, [8, 15, 22, 29, 36]);
+        assert_eq!(raised, [9, 16, 23, 30, 37]);
     }
     #[test]
     fn expected_said_after_midnight_is_about_the_day_of_the_alert() {
@@ -1523,7 +1533,8 @@ mod tests {
         for day in 1..=7 {
             spike(&mut e, day, GB / 10);
         }
-        for day in 8..30 {
+        spike(&mut e, 8, 5 * GB);
+        for day in 9..30 {
             assert_eq!(spike(&mut e, day, 5 * GB), 1, "day {day}");
         }
         assert_eq!(alerts(&mut e)[0].typical, Some(GB / 10));
@@ -1606,7 +1617,8 @@ mod tests {
             e.handle(Request::SetIndex("nope".into()), 10),
             Response::Error(_)
         ));
-        assert_eq!(spike(&mut e, 10, 2 * GB), 1, "community entry still applies");
+        spike(&mut e, 10, 2 * GB);
+        assert_eq!(spike(&mut e, 11, 2 * GB), 1, "community entry still applies");
     }
     #[test]
     fn share_text_has_no_private_parts() {
@@ -1673,6 +1685,67 @@ mod tests {
         let a = &alerts(&mut e)[0];
         assert_eq!((a.rewritten, a.today), (2_700 * MB, 1_350 * MB));
         assert_eq!(a.a_day, Some(2_400 * MB));
+    }
+    /// Seven ordinary days, 1 to 7.
+    fn ordinary_week(e: &mut Engine) {
+        for day in 1..=7 {
+            assert_eq!(spike(e, day, GB / 10), 0);
+        }
+    }
+    #[test]
+    fn one_unusual_day_is_quiet_and_a_second_within_a_week_is_not() {
+        for (second, raised) in [(9, 1), (14, 1), (15, 0)] {
+            let mut e = engine();
+            ordinary_week(&mut e);
+            assert_eq!(spike(&mut e, 8, 5 * GB), 0);
+            assert_eq!(spike(&mut e, 8, GB), 0, "the same day is not a second one");
+            assert_eq!(spike(&mut e, second, 5 * GB), raised, "{second}");
+        }
+    }
+    #[test]
+    fn a_large_job_once_a_week_never_alerts() {
+        let mut e = engine();
+        ordinary_week(&mut e);
+        for day in 8..60 {
+            let bytes = if day % 7 == 1 { 8 * GB } else { GB / 10 };
+            assert_eq!(spike(&mut e, day, bytes), 0, "{day}");
+        }
+    }
+    #[test]
+    fn a_first_unusual_day_still_alerts_above_the_daily_cap() {
+        let mut e = engine();
+        ordinary_week(&mut e);
+        assert_eq!(spike(&mut e, 8, 5 * GB), 0);
+        assert_eq!(spike(&mut e, 8, 46 * GB), 1);
+        assert_eq!(alerts(&mut e)[0].reason, Some(Reason::DailyCap));
+    }
+    #[test]
+    fn an_unusual_day_is_saved_at_once_and_only_once() {
+        let disk = Restartable::new("unusual");
+        let mut e = disk.start();
+        ordinary_week(&mut e);
+        spike(&mut e, 8, 1);
+        let before = e.saves();
+        for _ in 0..5 {
+            spike(&mut e, 8, 5 * GB);
+        }
+        assert_eq!(e.saves(), before + 1);
+        drop(e);
+        assert_eq!(spike(&mut disk.start(), 9, 5 * GB), 1);
+    }
+    #[test]
+    fn a_day_the_user_expected_is_not_a_first_unusual_day() {
+        let mut e = engine();
+        ordinary_week(&mut e);
+        spike(&mut e, 8, 60 * GB);
+        answer(&mut e, Request::Expected, 8);
+        assert_eq!(spike(&mut e, 9, 181 * GB), 1, "the cap");
+        let mut e = engine();
+        ordinary_week(&mut e);
+        spike(&mut e, 8, 5 * GB);
+        spike(&mut e, 9, 5 * GB);
+        answer(&mut e, Request::Expected, 9);
+        assert_eq!(spike(&mut e, 10, 14 * GB), 0);
     }
     #[test]
     fn an_app_that_rarely_runs_is_not_compared_to_zero() {
