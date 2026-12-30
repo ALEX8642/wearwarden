@@ -16,7 +16,9 @@ Warns when a program is silently wasting SSD writes on Windows.
 
 Watches every file write and adds it up per program. It speaks up when a program
 - **keeps saving the same files again and again**: at least 2 GB in the last 24 hours the PC was on, with 50 MB
-  or more in at least 6 of them. However long it has gone on, that never counts as normal; or
+  or more in at least 6 of them. However long it has gone on, that never counts as normal;
+- **does so in bursts, most days** (from the next version): at least 2 GB on 5 of the last 7 days, however short the
+  bursts are; or
 - **writes far more than it usually does** in a day. The alert lists the folders most of it went to.
 
 Each alert also says whether it matters for your SSD: about how much of a typical 1 TB drive's rated life that writing
@@ -74,7 +76,7 @@ It takes at least 6 hours of use to notice rewriting, and a week to learn what i
 ## What it records, and what leaves your PC
 
 - Daily write totals per program, kept 90 days, and how much it rewrote in each of the last 24 hours of
-  use. Only admins can read them. Alerts you have not answered are kept there too, with the paths of the
+  use and on which of the last 7 days that was a lot. Only admins can read them. Alerts you have not answered are kept there too, with the paths of the
   files and folders they name, and so are the files you marked as expected. To name files, the service sees the path of
   every file that is opened, and keeps the rest in memory only. File contents are never read.
 - The community list and update check are downloads you can turn off.
@@ -105,7 +107,9 @@ Releases are not code-signed yet. The plan is free code signing provided by
 ## Limits
 
 What it misses today:
-- Rewriting below 2 GB in a day of use, or in bursts of less than 6 hours.
+- Rewriting below 2 GB in a day of use.
+- A short burst that does not come back most days. That is on purpose: it costs the drive little, and WearWarden cannot
+  tell waste from work a program has to do now and then, such as rebuilding its database.
 - A file written fewer than 20 times over in those 24 hours. A large file rewritten 15 times is not noticed,
   and the count starts again when the service does.
 - A file that is emptied and then added to, over and over.

@@ -1,4 +1,7 @@
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::RangeInclusive,
+};
 
 const GB: u64 = 1_000_000_000;
 const HISTORY_DAYS: usize = 7;
@@ -79,6 +82,20 @@ pub fn is_rewriting(hours: &BTreeMap<u32, u64>, now: u32) -> bool {
         && hours.get(&now).is_some_and(|h| *h >= IN_AN_HOUR)
 }
 
+/// On this many of the last seven days, today included, a burst is no longer a one-off.
+pub const HABIT_DAYS: usize = 5;
+
+/// The days that count towards a habit.
+pub fn habit_days(today: u32) -> RangeInclusive<u32> {
+    today.saturating_sub(6)..=today
+}
+
+/// Whether a program that rewrote at least `REWRITING_TOTAL` on each of `days` does so most days, and
+/// again today. It cannot be known why: a program may have a good reason.
+pub fn is_habit(days: &BTreeSet<u32>, today: u32) -> bool {
+    days.contains(&today) && days.range(habit_days(today)).count() >= HABIT_DAYS
+}
+
 fn median(days: &[u64]) -> u64 {
     let mut sorted = days.to_vec();
     sorted.sort_unstable();
@@ -151,6 +168,16 @@ mod tests {
             judge(GB * 6 / 10, &h, None, false, Sensitivity::Sensitive),
             Some(Reason::AboveOwnNormal)
         );
+    }
+    #[test]
+    fn a_habit_is_most_days_of_the_last_week_and_today() {
+        let habit = |days: &[u32], today| is_habit(&days.iter().copied().collect(), today);
+        assert!(habit(&[10, 11, 12, 13, 14], 14));
+        assert!(habit(&[8, 9, 11, 13, 14], 14), "days off do not matter");
+        assert!(!habit(&[11, 12, 13, 14], 14), "too few");
+        assert!(!habit(&[7, 11, 12, 13, 14], 14), "too long ago");
+        assert!(!habit(&[9, 10, 11, 12, 13], 14), "not today");
+        assert!(!habit(&[10, 12, 13, 14, 15], 14), "the clock was ahead");
     }
     #[test]
     fn rewriting_must_be_large_steady_and_going_on() {

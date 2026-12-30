@@ -8,15 +8,18 @@ use crate::{
     paths::known_folders,
     places::{Place, Places},
     protocol::{Nearest, Request, Response},
-    rules::{is_rewriting, judge, Reason, Sensitivity, IN_AN_HOUR, REWRITING_HOURS, REWRITING_TOTAL},
+    rules::{
+        habit_days, is_habit, is_rewriting, judge, Reason, Sensitivity, IN_AN_HOUR, REWRITING_HOURS,
+        REWRITING_TOTAL,
+    },
     sample::AppKey,
     scrub::{scrub_path, share_text, Signature},
     store::{error_number, Store, KEEP_DAYS},
-    window::{Kept, Rewrite, Window},
+    window::{Hours, Kept, Rewrite, Window},
 };
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 const MAX_ALERTS: usize = 50;
 /// Files listed in one alert, worst first.
@@ -38,6 +41,7 @@ const EXCLUSIONS: &str = "exclusions";
 const REWRITING: &str = "rewriting";
 const EXPECTED_FILES: &str = "expected_files";
 const RAISED: &str = "raised";
+const HABITS: &str = "habits";
 /// Hours before a program that goes on rewriting is reported again: about daily, not at midnight.
 const REWRITING_AGAIN_AFTER: u32 = 20;
 
@@ -65,6 +69,9 @@ pub struct Alert {
     /// Rewriting alone is reason enough for this alert.
     #[serde(default)]
     pub rewriting: bool,
+    /// On how many of the last seven days it rewrote a lot, if that is why, or 0.
+    #[serde(default)]
+    pub days: u32,
     /// Some writes were missed, so the figures are minimums.
     #[serde(default)]
     pub at_least: bool,
@@ -111,6 +118,71 @@ impl Raised {
     }
 }
 
+/// On which days a program rewrote a lot. No file names.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Habit {
+    app: AppKey,
+    /// The first day that counts: the one after the last alert about rewriting.
+    since: u32,
+    days: BTreeSet<u32>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Habits {
+    /// Today, and the first hour seen of it.
+    today: (u32, u32),
+    habits: Vec<Habit>,
+}
+
+impl Habits {
+    fn start(&mut self, day: u32, hour: u32) {
+        if self.today.0 != day {
+            self.today = (day, hour);
+            self.habits.retain_mut(|h| {
+                h.days.retain(|d| habit_days(day).contains(d));
+                // A first day further off means the clock was wrong before.
+                h.since <= day + 1 && (!h.days.is_empty() || h.since > day)
+            });
+        }
+    }
+
+    /// Bytes rewritten today, of those in each hour.
+    fn so_far(&self, hours: &Hours) -> u64 {
+        hours.range(self.today.1..).map(|(_, bytes)| bytes).sum()
+    }
+
+    fn of(&mut self, app: &AppKey) -> &mut Habit {
+        let at = self.habits.iter().position(|h| h.app == *app);
+        let at = at.unwrap_or_else(|| {
+            self.habits.push(Habit {
+                app: app.clone(),
+                since: 0,
+                days: BTreeSet::new(),
+            });
+            self.habits.len() - 1
+        });
+        &mut self.habits[at]
+    }
+
+    /// Today was a day of much rewriting. Returns how many there were, if that makes it a habit.
+    fn add_today(&mut self, app: &AppKey) -> Option<u32> {
+        let day = self.today.0;
+        let habit = self.of(app);
+        if day >= habit.since {
+            habit.days.insert(day);
+        }
+        is_habit(&habit.days, day).then_some(habit.days.len() as u32)
+    }
+
+    /// The next alert about a habit takes as many days again.
+    fn start_over(&mut self, app: &AppKey) {
+        let tomorrow = self.today.0 + 1;
+        let habit = self.of(app);
+        habit.days.clear();
+        habit.since = tomorrow;
+    }
+}
+
 /// What failed, and SQLite's number for why.
 pub type Fault = (Code, Option<i32>);
 
@@ -126,6 +198,7 @@ pub struct Engine {
     /// Where each program wrote today. In memory only.
     places: HashMap<AppKey, Places>,
     raised: HashMap<AppKey, Raised>,
+    habits: Habits,
     /// Days that are not normal for an app, until that is saved.
     odd: Vec<(AppKey, u32)>,
     alerts: Vec<Alert>,
@@ -151,6 +224,7 @@ impl Engine {
             unsaved: HashMap::new(),
             places: HashMap::new(),
             raised: HashMap::new(),
+            habits: Habits::default(),
             odd: Vec::new(),
             alerts: Vec::new(),
             next_id: 1,
@@ -181,6 +255,7 @@ impl Engine {
             .set_expected(self.kept(EXPECTED_FILES).unwrap_or_default());
         let raised: Vec<(AppKey, Raised)> = self.kept(RAISED).unwrap_or_default();
         self.raised = raised.into_iter().collect();
+        self.habits = self.kept(HABITS).unwrap_or_default();
     }
 
     fn kept<T: serde::de::DeserializeOwned>(&self, name: &str) -> Option<T> {
@@ -248,6 +323,7 @@ impl Engine {
             self.raised
                 .retain(|_, r| r.volume == day || r.rewriting_lately(hour));
         }
+        self.habits.start(day, hour);
         self.window.awake(hour);
         let mut active: Vec<AppKey> = Vec::new();
         for a in activity {
@@ -284,8 +360,15 @@ impl Engine {
         let raised = self.raised.get(app).copied().unwrap_or_default();
         let hours = self.window.rewritten(app);
         let mut rewrites = self.window.files(app);
+        let mut habit = None;
+        if self.habits.so_far(&hours) >= REWRITING_TOTAL {
+            habit = self.habits.add_today(app);
+        }
+        let steady = is_rewriting(&hours, hour);
+        let going_on = hours.get(&hour).is_some_and(|h| *h >= IN_AN_HOUR);
+        let days = habit.filter(|_| going_on && !steady).unwrap_or(0);
         // Right after a restart the files are not known yet, and an alert has to name them.
-        let rewriting = is_rewriting(&hours, hour) && !raised.rewriting_lately(hour) && !rewrites.is_empty();
+        let rewriting = (steady || days > 0) && !raised.rewriting_lately(hour) && !rewrites.is_empty();
         let mut reason = None;
         if raised.volume != day {
             reason = self.reason(app, day);
@@ -325,7 +408,9 @@ impl Engine {
             },
         );
         if !snoozed {
-            if !rewriting {
+            if rewriting {
+                self.habits.start_over(app);
+            } else {
                 rewrites.retain(|r| r.written >= WORTH_NAMING);
             }
             rewrites.truncate(MAX_FILES);
@@ -350,6 +435,7 @@ impl Engine {
                 rewritten: hours.values().sum(),
                 hours: hours.len() as u32,
                 rewriting,
+                days: if rewriting { days } else { 0 },
                 at_least: self.window.is_partial(),
                 known: Vec::new(),
                 a_day: None,
@@ -380,7 +466,7 @@ impl Engine {
             if !new.rewriting && old.rewriting {
                 new.rewriting = true;
                 new.rewrites = old.rewrites;
-                (new.rewritten, new.hours) = (old.rewritten, old.hours);
+                (new.rewritten, new.hours, new.days) = (old.rewritten, old.hours, old.days);
                 taken = true;
             }
             if taken {
@@ -426,7 +512,8 @@ impl Engine {
     /// use can be spread over many days, and then a day has less rewriting than all of them together.
     fn a_day(&self, alert: &Alert) -> u64 {
         let that_day = self.total(&alert.app, alert.day).max(alert.today);
-        if !alert.rewriting {
+        // A habit is about one day, and the last 24 hours of use can hold the bursts of two.
+        if !alert.rewriting || alert.days > 0 {
             return that_day;
         }
         let now: u64 = self.window.rewritten(&alert.app).values().sum();
@@ -470,6 +557,7 @@ impl Engine {
         let mut raised: Vec<_> = self.raised.iter().collect();
         raised.sort_by(|a, b| (&a.0.program, &a.0.publisher).cmp(&(&b.0.program, &b.0.publisher)));
         let raised = serde_json::to_string(&raised).unwrap_or_default();
+        let habits = serde_json::to_string(&self.habits).unwrap_or_default();
         let saved = self.store.atomically(|store| {
             for (app, bytes) in unsaved {
                 store.add_day(app, day, *bytes)?;
@@ -482,6 +570,7 @@ impl Engine {
             store.keep(REWRITING, &rewriting)?;
             store.keep(EXPECTED_FILES, &expected)?;
             store.keep(RAISED, &raised)?;
+            store.keep(HABITS, &habits)?;
             also(store)
         });
         // Anything that fails to save stays in memory for next time.
@@ -527,6 +616,7 @@ impl Engine {
                 self.window.clear();
                 self.places.clear();
                 self.raised.clear();
+                self.habits.habits.clear();
                 match self.store.delete_all() {
                     Ok(()) => Response::Ok,
                     Err(e) => Response::Error(e.to_string()),
@@ -765,6 +855,112 @@ mod tests {
         assert_eq!((a.reason, a.rewriting, a.at_least), (None, true, false));
         assert_eq!((a.rewritten, a.hours), (2_400 * MB, 6));
         assert_eq!((a.rewrites.len(), a.rewrites[0].path.as_str()), (1, FILE));
+    }
+    /// The PC is on from 8 to 20 and nothing is rewritten.
+    fn use_all_day(e: &mut Engine, day: u32) {
+        for minute in 0..12 * 10 {
+            tick(e, day, day * 24 + 8 + minute / 10, vec![]);
+        }
+    }
+    /// One burst in one hour of each of these days, dismissing any alert. Returns the days with one.
+    fn bursts(e: &mut Engine, days: impl IntoIterator<Item = u32>, bytes: u64) -> Vec<u32> {
+        let mut raised = Vec::new();
+        for day in days {
+            use_all_day(e, day);
+            for _ in 0..4 {
+                if rewrite_in(e, day * 24 + 20, FILE, bytes / 4) > 0 {
+                    raised.push(day);
+                    answer(e, Request::Dismiss, day);
+                }
+            }
+        }
+        raised
+    }
+    #[test]
+    fn a_burst_every_day_is_reported_on_the_fifth_and_then_starts_over() {
+        let mut e = engine();
+        assert_eq!(bursts(&mut e, 10..25, 24 * GB), [14, 19, 24]);
+    }
+    #[test]
+    fn a_burst_now_and_then_is_not_reported() {
+        let mut e = engine();
+        assert!(bursts(&mut e, [10, 13, 15, 17, 20, 22, 24, 27], 24 * GB).is_empty());
+        assert!(bursts(&mut e, 40..60, 1_900 * MB).is_empty(), "too little a day");
+    }
+    #[test]
+    fn an_alert_about_a_habit_says_on_how_many_days() {
+        let mut e = engine();
+        bursts(&mut e, 10..14, 24 * GB);
+        assert_eq!(rewrite_in(&mut e, 14 * 24 + 20, FILE, 24 * GB), 1);
+        let a = &alerts(&mut e)[0];
+        assert_eq!((a.reason, a.rewriting, a.days), (None, true, 5));
+        assert_eq!(a.rewrites[0].path, FILE);
+        // The volume alert that follows does not lose it.
+        spike(&mut e, 14, 60 * GB);
+        let a = &alerts(&mut e)[0];
+        assert_eq!((a.reason, a.days), (Some(Reason::DailyCap), 5));
+    }
+    #[test]
+    fn a_habit_is_judged_by_one_day_even_with_two_bursts_in_24_hours() {
+        let mut e = engine();
+        bursts(&mut e, 10..14, 24 * GB);
+        assert_eq!(rewrite_in(&mut e, 14 * 24 + 15, FILE, 24 * GB), 1);
+        let a = &alerts(&mut e)[0];
+        assert!(a.rewritten >= 48 * GB, "{}", a.rewritten);
+        assert_eq!(a.a_day, Some(24 * GB));
+    }
+    #[test]
+    fn a_day_right_after_an_alert_counts_and_the_day_of_the_alert_does_not() {
+        let mut e = engine();
+        bursts(&mut e, 10..14, 24 * GB);
+        assert_eq!(rewrite_in(&mut e, 14 * 24 + 23, FILE, 3 * GB), 1);
+        assert_eq!(rewrite_in(&mut e, 14 * 24 + 23, FILE, 3 * GB), 0);
+        // Half an hour after midnight, and nothing else that day.
+        assert_eq!(rewrite_in(&mut e, 15 * 24, FILE, 3 * GB), 0);
+        assert_eq!(bursts(&mut e, 16..20, 3 * GB), [19]);
+    }
+    #[test]
+    fn hours_of_use_spread_over_days_do_not_count_twice() {
+        // One burst, and then so little use that it stays in the last 24 hours for days.
+        let mut e = engine();
+        rewrite_in(&mut e, 260, FILE, 24 * GB);
+        for day in 11..15 {
+            assert_eq!(rewrite_in(&mut e, day * 24 + 20, FILE, 100 * MB), 0, "{day}");
+        }
+    }
+    #[test]
+    fn a_habit_is_remembered_across_restarts_without_file_names() {
+        let disk = Restartable::new("habit");
+        for day in 10..14 {
+            // Each day's burst has a restart in the middle.
+            for _ in 0..2 {
+                let mut e = disk.start();
+                assert_eq!(rewrite_in(&mut e, day * 24 + 20, FILE, GB), 0);
+                e.save();
+            }
+        }
+        let file = std::fs::read(&disk.0).unwrap();
+        assert!(!file.windows(6).any(|w| w == b"x.json"));
+        assert_eq!(bursts(&mut disk.start(), [14], 2 * GB), [14]);
+    }
+    #[test]
+    fn an_expected_or_snoozed_habit_stays_quiet() {
+        let mut e = engine();
+        bursts(&mut e, 10..14, 24 * GB);
+        rewrite_in(&mut e, 14 * 24 + 20, FILE, 24 * GB);
+        answer(&mut e, Request::Snooze, 14);
+        assert_eq!(bursts(&mut e, 15..22, 24 * GB), [21], "a week later");
+        bursts(&mut e, 22..26, 24 * GB);
+        rewrite_in(&mut e, 26 * 24 + 20, FILE, 24 * GB);
+        answer(&mut e, Request::Expected, 26);
+        assert!(bursts(&mut e, 27..40, 24 * GB).is_empty());
+    }
+    #[test]
+    fn deleting_history_forgets_a_habit() {
+        let mut e = engine();
+        bursts(&mut e, 10..14, 24 * GB);
+        e.handle(Request::DeleteHistory, 14);
+        assert!(bursts(&mut e, 14..18, 24 * GB).is_empty());
     }
     #[test]
     fn a_slow_rewriter_like_the_first_one_found_is_caught_within_a_day() {

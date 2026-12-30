@@ -51,6 +51,7 @@ pub fn alert(signed: bool) -> Alert {
         rewritten: 6_430_000_000,
         hours: 14,
         rewriting: true,
+        days: 0,
         at_least: false,
         known: signed
             .then(|| Explanation {

@@ -97,7 +97,7 @@ impl Store {
         // VACUUM so deleted paths and names do not linger in the file.
         self.0.execute_batch(
             "DELETE FROM writes; DELETE FROM snoozed; DELETE FROM expected; DELETE FROM odd;
-             DELETE FROM kept WHERE name IN ('alerts', 'rewriting', 'expected_files', 'raised'); VACUUM;",
+             DELETE FROM kept WHERE name IN ('alerts', 'rewriting', 'expected_files', 'raised', 'habits'); VACUUM;",
         )
     }
 
