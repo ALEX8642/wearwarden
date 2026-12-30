@@ -4,7 +4,7 @@ WearWarden has no accounts, ads or usage tracking. What it learns about your PC 
 
 ## Kept on your PC
 
-- How much each program wrote each day, for 90 days, and how much it rewrote in each of the last 24 hours the PC was on.
+- How much each program wrote each day, for 90 days, and how much it rewrote in each of the last 24 hours the PC was on, and on which of the last 7 days that was a lot.
 - Alerts you have not answered, with the paths of the files and folders they name. When you call an alert expected, the paths of its files or folders, without the numbers in them. These stay until you delete the history.
 - Only administrators can read these. The app shows alerts and totals to the person who installed it. Programs that other people on the PC run are included, but paths inside their user folders are hidden.
 

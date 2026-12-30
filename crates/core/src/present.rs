@@ -36,6 +36,12 @@ pub fn is_about_volume(alert: &Alert) -> bool {
 
 pub fn alert_sentence(alert: &Alert) -> String {
     let program = &alert.app.program;
+    if !is_about_volume(alert) && alert.days > 0 {
+        return format!(
+            "{program} saves the same files again and again on most days: {} of the last 7.",
+            alert.days
+        );
+    }
     if !is_about_volume(alert) {
         let rewritten = amount(alert, alert.rewritten);
         return format!(
@@ -73,7 +79,8 @@ fn verdict(alert: &Alert, a_day: u64) -> String {
         share_a_year(a_day)
     );
     let made_this_way = !alert.known.is_empty() && alert.known.iter().all(|k| !k.avoidable);
-    if alert.rewriting && wear(a_day) == Wear::Fine && !made_this_way {
+    // A burst a day may be work it has to do, and that cannot be seen from here.
+    if alert.rewriting && alert.days == 0 && wear(a_day) == Wear::Fine && !made_this_way {
         text += "\nIt is still wasted, so it is worth reporting to whoever makes the program.";
     }
     text + "\n"
@@ -95,11 +102,19 @@ pub fn alert_text(alert: &Alert) -> AlertText {
     let volume = is_about_volume(alert);
     let heading = if volume {
         format!("{program} wrote {} in a day", amount(alert, alert.today))
+    } else if alert.days > 0 {
+        format!("{program} saves the same files again and again on most days")
     } else {
         format!("{program} keeps saving the same files again and again")
     };
     if let Some(a_day) = alert.a_day {
         body.push(verdict(alert, a_day));
+    }
+    if alert.days > 0 {
+        body.push(format!(
+            "It did this on {} of the last 7 days. There may be a good reason for it, which WearWarden cannot see.",
+            alert.days
+        ));
     }
     if let Some(typical) = alert.typical.filter(|_| volume) {
         body.push(format!("It normally writes about {} a day.", size(typical)));
@@ -412,6 +427,7 @@ mod tests {
             rewritten: 0,
             hours: 0,
             rewriting: false,
+            days: 0,
             at_least: false,
             known: vec![],
             a_day: None,
@@ -455,6 +471,26 @@ mod tests {
         assert!(text.body.contains("wrote at least 2.4 GB over"), "{}", text.body);
         assert!(text.body.contains("x.json: at least 30 GB into"), "{}", text.body);
         assert!(!text.body.contains("normally"), "{}", text.body);
+    }
+    #[test]
+    fn a_habit_says_on_how_many_days_and_does_not_call_it_a_bug() {
+        let mut a = alert(vec![rewrite()]);
+        (a.reason, a.rewriting, a.rewritten, a.hours) = (None, true, 24_000_000_000, 1);
+        (a.days, a.a_day) = (5, Some(24_000_000_000));
+        assert_eq!(
+            alert_sentence(&a),
+            "a.exe saves the same files again and again on most days: 5 of the last 7."
+        );
+        let text = alert_text(&a);
+        assert_eq!(
+            text.heading,
+            "a.exe saves the same files again and again on most days"
+        );
+        let why = "It did this on 5 of the last 7 days. There may be a good reason for it, which WearWarden cannot see.";
+        assert!(text.body.contains(why), "{}", text.body);
+        assert!(!text.body.contains("wasted"), "{}", text.body);
+        a.a_day = Some(3_000_000_000);
+        assert!(!alert_text(&a).body.contains("wasted"));
     }
     #[test]
     fn an_alert_about_how_much_lists_the_folders_and_a_file_that_stands_out() {
