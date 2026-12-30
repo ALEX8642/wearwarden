@@ -59,7 +59,7 @@ The number goes up with every release from here on; the four alphas before it al
 - [x] Alerts about volume say where the writing went.
 - [x] New versions are announced, pre-releases included.
 - [x] The tray survives an update the service installs by itself.
-- [ ] Update signing key in place, and one automatic update tested from start to finish.
+- [x] Update signing key in place, and one automatic update tested from start to finish.
 
 ## Next
 1. Compare WearWarden with the closest similar tools: slow rewriting, a fast runaway and a big normal download.
