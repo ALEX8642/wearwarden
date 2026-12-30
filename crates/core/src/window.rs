@@ -369,8 +369,9 @@ impl Window {
         }
     }
 
-    /// What the user expects of `app` goes up to what those files are at now.
-    pub fn settle(&mut self, app: &AppKey) {
+    /// What the user expects of `app` goes up to what those files are at now, within reason: they
+    /// `answered` before the burst was over.
+    pub fn settle(&mut self, app: &AppKey, answered: &Expected) {
         let (Some(found), Some(expected)) = (self.apps.get(app), self.expected.get_mut(app)) else {
             return;
         };
@@ -381,8 +382,11 @@ impl Window {
             }
         }
         for (pattern, hours) in rates {
+            let most = answered
+                .get(&pattern)
+                .map_or(0, |a| a.saturating_mul(REALERT_MULTIPLE));
             let e = expected.entry(pattern).or_default();
-            *e = rate(&hours).max(*e);
+            *e = rate(&hours).min(most).max(*e);
         }
     }
 

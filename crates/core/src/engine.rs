@@ -15,7 +15,7 @@ use crate::{
     sample::AppKey,
     scrub::{scrub_path, share_text, Signature},
     store::{error_number, Store, KEEP_DAYS},
-    window::{Hours, Kept, Rewrite, Window},
+    window::{Expected, Hours, Kept, Rewrite, Window},
 };
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
@@ -189,8 +189,8 @@ pub struct Engine {
     places: HashMap<AppKey, Places>,
     raised: HashMap<AppKey, Raised>,
     habits: Habits,
-    /// The day on which the user called a habit expected.
-    accepted: HashMap<AppKey, u32>,
+    /// What the user expected of a habit when they said so today.
+    accepted: HashMap<AppKey, Expected>,
     /// Days that are not normal for an app, until that is saved.
     odd: Vec<(AppKey, u32)>,
     alerts: Vec<Alert>,
@@ -446,19 +446,26 @@ impl Engine {
     /// An alert about a habit is raised early in a burst. What it says, and what the user expects when
     /// they say so, is all of that burst.
     fn follow(&mut self, app: &AppKey, now: &[Rewrite], hours: &Hours) {
-        if self.accepted.get(app) == Some(&self.day) {
-            self.window.settle(app);
+        if let Some(answered) = self.accepted.get(app) {
+            self.window.settle(app, answered);
         }
         let waiting = self.alerts.iter_mut().find(|a| a.app == *app);
         let Some(alert) = waiting.filter(|a| a.days > 0 && a.day == self.day) else {
             return;
         };
-        let sum = |files: &[Rewrite]| files.iter().map(|f| f.written).sum::<u64>();
-        let now = &now[..now.len().min(MAX_FILES)];
-        // After a restart the alert knows more.
-        if sum(now) > sum(&alert.rewrites) {
-            alert.rewrites = now.to_vec();
-            (alert.rewritten, alert.hours) = (hours.values().sum(), hours.len() as u32);
+        // After a restart the alert knows files that the window does not.
+        for file in now.iter().take(MAX_FILES) {
+            match alert.rewrites.iter_mut().find(|r| r.path == file.path) {
+                Some(known) if known.written < file.written => *known = file.clone(),
+                Some(_) => {}
+                None => alert.rewrites.push(file.clone()),
+            }
+        }
+        alert.rewrites.sort_by_key(|r| std::cmp::Reverse(r.written));
+        alert.rewrites.truncate(MAX_FILES);
+        let rewritten = hours.values().sum();
+        if rewritten > alert.rewritten {
+            (alert.rewritten, alert.hours) = (rewritten, hours.len() as u32);
         }
     }
 
@@ -620,7 +627,10 @@ impl Engine {
                 if answer != Response::Ok {
                     (self.window, self.raised, self.habits) = before;
                 } else if let Some(a) = alert.filter(|a| a.days > 0 && a.day == self.day) {
-                    self.accepted.insert(a.app, a.day);
+                    let expected = self.window.expected();
+                    let of_app = expected.into_iter().find(|(app, _)| **app == a.app);
+                    let answered = of_app.map(|(_, e)| e.clone()).unwrap_or_default();
+                    self.accepted.insert(a.app, answered);
                 }
                 answer
             }
@@ -1048,8 +1058,22 @@ mod tests {
         rewrite_in(&mut e, 14 * 24 + 20, FILE, 24 * GB);
         drop(e);
         let mut e = disk.start();
-        rewrite_in(&mut e, 14 * 24 + 20, "other", GB);
-        assert_eq!(alerts(&mut e)[0].rewrites[0].path, FILE);
+        rewrite_in(&mut e, 14 * 24 + 20, "other", 90 * GB);
+        let a = alerts(&mut e).remove(0);
+        let files: Vec<_> = a.rewrites.iter().map(|r| r.path.as_str()).collect();
+        assert_eq!(files, ["other", FILE], "both are what Expected is about");
+    }
+    #[test]
+    fn a_habit_called_expected_is_heard_again_when_it_runs_away_the_same_day() {
+        let mut e = engine();
+        bursts(&mut e, 10..14, 24 * GB);
+        use_all_day(&mut e, 14);
+        assert_eq!(rewrite_in(&mut e, 14 * 24 + 20, FILE, 24 * GB), 1);
+        answer(&mut e, Request::Expected, 14);
+        for _ in 0..100 {
+            rewrite_in(&mut e, 14 * 24 + 20, FILE, 20 * GB);
+        }
+        assert!(e.window.rewritten(&app("a.exe")).values().sum::<u64>() > 1_000 * GB);
     }
     #[test]
     fn expected_starts_the_count_of_days_again() {
