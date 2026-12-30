@@ -19,7 +19,8 @@ Watches every file write and adds it up per program. It speaks up when a program
   or more in at least 6 of them. However long it has gone on, that never counts as normal;
 - **does the same in short bursts, on most days** (from the next version): at least 5 GB a day on 5 of the last 7 days.
   It cannot tell whether that is waste or work the program has to do, and the alert says so; or
-- **writes far more than it usually does** in a day. The alert lists the folders most of it went to.
+- **writes far more than it usually does** in a day, or, from the next version, on two days within a week. More than 50 GB
+  in a day is reported at once. The alert lists the folders most of it went to.
 
 Each alert also says whether it matters for your SSD: about how much of a typical 1 TB drive's rated life that writing
 would use in a year. Much of the waste is no danger to the drive, but still worth reporting to whoever makes the program.
@@ -75,7 +76,7 @@ It takes at least 6 hours of use to notice rewriting, 5 days if it comes in shor
 
 ## What it records, and what leaves your PC
 
-- Daily write totals per program, kept 90 days; how much it rewrote in each of the last 24 hours of use; and on which
+- Daily write totals per program, kept 90 days, and which days were unusual; how much it rewrote in each of the last 24 hours of use; and on which
   of the last 7 days it rewrote 5 GB or more. These hold no file names. Only admins can read them. Alerts you have not answered are kept there too, with the paths of the
   files and folders they name, and so are the files you marked as expected. To name files, the service sees the path of
   every file that is opened, and keeps the rest in memory only. File contents are never read.
@@ -115,6 +116,8 @@ What it misses today:
 - A file that is emptied and then added to, over and over.
 - A program that has written too much since the day you installed WearWarden looks normal to it, if it
   writes new files rather than the same ones.
+- One unusual day below 50 GB, on purpose: it may be a large job. A new problem is therefore reported a day later, and
+  a large job once a week is not reported at all.
 - In its first week, volume alone alerts only above 50 GB in a day.
 
 How it measures:

@@ -125,6 +125,15 @@ impl Store {
         Ok(())
     }
 
+    /// The days since `first` that were not normal for the app.
+    pub fn odd_days(&self, app: &AppKey, first: u32) -> Result<Vec<u32>> {
+        let mut query = self
+            .0
+            .prepare("SELECT day FROM odd WHERE publisher = ?1 AND program = ?2 AND day >= ?3")?;
+        let days = query.query_map(params![publisher(app), app.program, first], |r| r.get(0))?;
+        days.collect()
+    }
+
     /// The user expects the app to write what it wrote on `day`: `bytes` when they answered, and the
     /// rest of that day too.
     pub fn set_expected(&self, app: &AppKey, day: u32, bytes: u64) -> Result<()> {
