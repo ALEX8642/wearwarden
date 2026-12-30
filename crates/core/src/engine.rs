@@ -118,21 +118,30 @@ impl Raised {
     }
 }
 
-/// On which days programs rewrote a lot. No file names.
+/// On which days a program rewrote a lot. No file names.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Habit {
+    app: AppKey,
+    /// The first day that counts: the one after the last alert about rewriting.
+    since: u32,
+    days: BTreeSet<u32>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Habits {
     /// Today, and the first hour seen of it.
     today: (u32, u32),
-    days: Vec<(AppKey, BTreeSet<u32>)>,
+    habits: Vec<Habit>,
 }
 
 impl Habits {
     fn start(&mut self, day: u32, hour: u32) {
         if self.today.0 != day {
             self.today = (day, hour);
-            self.days.retain_mut(|(_, days)| {
-                days.retain(|d| habit_days(day).contains(d));
-                !days.is_empty()
+            self.habits.retain_mut(|h| {
+                h.days.retain(|d| habit_days(day).contains(d));
+                // A first day further off means the clock was wrong before.
+                h.since <= day + 1 && (!h.days.is_empty() || h.since > day)
             });
         }
     }
@@ -142,22 +151,35 @@ impl Habits {
         hours.range(self.today.1..).map(|(_, bytes)| bytes).sum()
     }
 
-    fn of(&self, app: &AppKey) -> Option<&BTreeSet<u32>> {
-        self.days.iter().find(|(a, _)| a == app).map(|(_, days)| days)
+    fn of(&mut self, app: &AppKey) -> &mut Habit {
+        let at = self.habits.iter().position(|h| h.app == *app);
+        let at = at.unwrap_or_else(|| {
+            self.habits.push(Habit {
+                app: app.clone(),
+                since: 0,
+                days: BTreeSet::new(),
+            });
+            self.habits.len() - 1
+        });
+        &mut self.habits[at]
     }
 
-    fn add_today(&mut self, app: &AppKey) {
+    /// Today was a day of much rewriting. Returns how many there were, if that makes it a habit.
+    fn add_today(&mut self, app: &AppKey) -> Option<u32> {
         let day = self.today.0;
-        match self.days.iter_mut().find(|(a, _)| a == app) {
-            Some((_, days)) => {
-                days.insert(day);
-            }
-            None => self.days.push((app.clone(), BTreeSet::from([day]))),
+        let habit = self.of(app);
+        if day >= habit.since {
+            habit.days.insert(day);
         }
+        is_habit(&habit.days, day).then_some(habit.days.len() as u32)
     }
 
-    fn forget(&mut self, app: &AppKey) {
-        self.days.retain(|(a, _)| a != app);
+    /// The next alert about a habit takes as many days again.
+    fn start_over(&mut self, app: &AppKey) {
+        let tomorrow = self.today.0 + 1;
+        let habit = self.of(app);
+        habit.days.clear();
+        habit.since = tomorrow;
     }
 }
 
@@ -338,21 +360,15 @@ impl Engine {
         let raised = self.raised.get(app).copied().unwrap_or_default();
         let hours = self.window.rewritten(app);
         let mut rewrites = self.window.files(app);
-        // Right after a restart the files are not known yet, and an alert has to name them.
-        let mut rewriting = false;
-        let mut days = 0;
-        if !raised.rewriting_lately(hour) {
-            if self.habits.so_far(&hours) >= REWRITING_TOTAL {
-                self.habits.add_today(app);
-            }
-            let steady = is_rewriting(&hours, hour);
-            let going_on = hours.get(&hour).is_some_and(|h| *h >= IN_AN_HOUR);
-            let habit = self.habits.of(app).filter(|habit| is_habit(habit, day));
-            if let Some(habit) = habit.filter(|_| going_on && !steady) {
-                days = habit.len() as u32;
-            }
-            rewriting = (steady || days > 0) && !rewrites.is_empty();
+        let mut habit = None;
+        if self.habits.so_far(&hours) >= REWRITING_TOTAL {
+            habit = self.habits.add_today(app);
         }
+        let steady = is_rewriting(&hours, hour);
+        let going_on = hours.get(&hour).is_some_and(|h| *h >= IN_AN_HOUR);
+        let days = habit.filter(|_| going_on && !steady).unwrap_or(0);
+        // Right after a restart the files are not known yet, and an alert has to name them.
+        let rewriting = (steady || days > 0) && !raised.rewriting_lately(hour) && !rewrites.is_empty();
         let mut reason = None;
         if raised.volume != day {
             reason = self.reason(app, day);
@@ -393,8 +409,7 @@ impl Engine {
         );
         if !snoozed {
             if rewriting {
-                // The next alert about a habit takes as many days again.
-                self.habits.forget(app);
+                self.habits.start_over(app);
             } else {
                 rewrites.retain(|r| r.written >= WORTH_NAMING);
             }
@@ -420,7 +435,7 @@ impl Engine {
                 rewritten: hours.values().sum(),
                 hours: hours.len() as u32,
                 rewriting,
-                days,
+                days: if rewriting { days } else { 0 },
                 at_least: self.window.is_partial(),
                 known: Vec::new(),
                 a_day: None,
@@ -497,7 +512,8 @@ impl Engine {
     /// use can be spread over many days, and then a day has less rewriting than all of them together.
     fn a_day(&self, alert: &Alert) -> u64 {
         let that_day = self.total(&alert.app, alert.day).max(alert.today);
-        if !alert.rewriting {
+        // A habit is about one day, and the last 24 hours of use can hold the bursts of two.
+        if !alert.rewriting || alert.days > 0 {
             return that_day;
         }
         let now: u64 = self.window.rewritten(&alert.app).values().sum();
@@ -600,7 +616,7 @@ impl Engine {
                 self.window.clear();
                 self.places.clear();
                 self.raised.clear();
-                self.habits.days.clear();
+                self.habits.habits.clear();
                 match self.store.delete_all() {
                     Ok(()) => Response::Ok,
                     Err(e) => Response::Error(e.to_string()),
@@ -883,6 +899,25 @@ mod tests {
         spike(&mut e, 14, 60 * GB);
         let a = &alerts(&mut e)[0];
         assert_eq!((a.reason, a.days), (Some(Reason::DailyCap), 5));
+    }
+    #[test]
+    fn a_habit_is_judged_by_one_day_even_with_two_bursts_in_24_hours() {
+        let mut e = engine();
+        bursts(&mut e, 10..14, 24 * GB);
+        assert_eq!(rewrite_in(&mut e, 14 * 24 + 15, FILE, 24 * GB), 1);
+        let a = &alerts(&mut e)[0];
+        assert!(a.rewritten >= 48 * GB, "{}", a.rewritten);
+        assert_eq!(a.a_day, Some(24 * GB));
+    }
+    #[test]
+    fn a_day_right_after_an_alert_counts_and_the_day_of_the_alert_does_not() {
+        let mut e = engine();
+        bursts(&mut e, 10..14, 24 * GB);
+        assert_eq!(rewrite_in(&mut e, 14 * 24 + 23, FILE, 3 * GB), 1);
+        assert_eq!(rewrite_in(&mut e, 14 * 24 + 23, FILE, 3 * GB), 0);
+        // Half an hour after midnight, and nothing else that day.
+        assert_eq!(rewrite_in(&mut e, 15 * 24, FILE, 3 * GB), 0);
+        assert_eq!(bursts(&mut e, 16..20, 3 * GB), [19]);
     }
     #[test]
     fn hours_of_use_spread_over_days_do_not_count_twice() {
