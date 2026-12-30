@@ -60,6 +60,11 @@ It is not code-signed, because certificates cost money, so Windows warns about a
 publisher. The SHA-256 of each installer is on its release page; compare it with
 `Get-FileHash` in PowerShell, or build it yourself.
 
+Some antivirus scanners flag the installer because it is new and not code-signed. When checked on 2026-12-30, 7 scanners
+on VirusTotal flagged 0.4.0, and BitDefender and Microsoft were not among them.
+[See the current result](https://www.virustotal.com/gui/file/3d7d162a60a4fac5bffca568937e7bc8febe3f2ba23323f8c5bf1eefc0215c20).
+If yours blocks it, please [tell me](https://github.com/ALEX8642/wearwarden/issues) which one and the name it gives.
+
 From 0.4.0 on, the app says when there is a new version and the tray menu links to it. To have updates install by
 themselves, tick "Install updates automatically" in the installer; you can run it again later to change that. The
 service installs only packages signed with the project's own key, which is separate from code signing. Versions before
@@ -138,7 +143,8 @@ Signing is done by the owner on their own machine (`crates/core/examples/release
 Set the repository variable `UPDATE_KEY` to the public key; without it, silent updates are refused.
 Push a tag such as `v0.2.0`: GitHub builds the installer and makes a draft release. Attach
 the installer's `.sig`, read it over and publish. A published release cannot be changed, so the `.sig` must be there first.
-The workflow's summary lists which scanners on VirusTotal flag the installer (needs the secret `VT_API_KEY`).
+The workflow's summary lists which scanners on VirusTotal flag the installer (needs the secret `VT_API_KEY`). Update the
+numbers under Install with them.
 
 ## Licence
 
