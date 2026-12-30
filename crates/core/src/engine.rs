@@ -379,7 +379,7 @@ impl Engine {
                 self.store.odd_days(app, *habit_days(day).start())?,
             ))
         })();
-        let (snoozed, expected, history, odd) = match known {
+        let (snoozed, expected, history, mut odd) = match known {
             Ok(known) => known,
             Err(e) => {
                 // Without the history there is nothing to judge against, or to say what was accepted.
@@ -388,12 +388,13 @@ impl Engine {
             }
         };
         reason = reason.filter(|_| !expected);
+        // Those not saved yet count too.
+        odd.extend(self.odd.iter().filter(|(a, _)| a == app).map(|(_, day)| *day));
         if reason.is_some_and(|r| r != Reason::DailyCap) && !odd.iter().any(|d| *d < day) {
             // One unusual day may be a large job. A second within a week is worth a word.
             reason = None;
-            let mark = (app.clone(), day);
-            if !odd.contains(&day) && !self.odd.contains(&mark) {
-                self.odd.push(mark);
+            if !odd.contains(&day) {
+                self.odd.push((app.clone(), day));
                 self.save();
             }
         }
@@ -1732,6 +1733,19 @@ mod tests {
         assert_eq!(e.saves(), before + 1);
         drop(e);
         assert_eq!(spike(&mut disk.start(), 9, 5 * GB), 1);
+    }
+    #[test]
+    fn a_first_unusual_day_that_could_not_be_saved_still_counts() {
+        let disk = Restartable::new("unsaved-odd");
+        let mut e = disk.start();
+        ordinary_week(&mut e);
+        spike(&mut e, 8, 1);
+        let db = rusqlite::Connection::open(&disk.0).unwrap();
+        db.execute_batch("ALTER TABLE odd RENAME TO away; CREATE VIEW odd AS SELECT * FROM away")
+            .unwrap();
+        assert_eq!(spike(&mut e, 8, 5 * GB), 0);
+        assert_eq!(e.take_fault(), Some((Code::Save, Some(1))));
+        assert_eq!(spike(&mut e, 9, 5 * GB), 1);
     }
     #[test]
     fn a_day_the_user_expected_is_not_a_first_unusual_day() {
