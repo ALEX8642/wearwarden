@@ -390,7 +390,9 @@ impl Engine {
         reason = reason.filter(|_| !expected);
         // Those not saved yet count too.
         odd.extend(self.odd.iter().filter(|(a, _)| a == app).map(|(_, day)| *day));
-        if reason.is_some_and(|r| r != Reason::DailyCap) && !odd.iter().any(|d| *d < day) {
+        if reason.is_some_and(|r| r != Reason::DailyCap)
+            && !odd.iter().any(|d| *d < day && habit_days(day).contains(d))
+        {
             // One unusual day may be a large job. A second within a week is worth a word.
             reason = None;
             if !odd.contains(&day) {
@@ -1745,7 +1747,8 @@ mod tests {
             .unwrap();
         assert_eq!(spike(&mut e, 8, 5 * GB), 0);
         assert_eq!(e.take_fault(), Some((Code::Save, Some(1))));
-        assert_eq!(spike(&mut e, 9, 5 * GB), 1);
+        assert_eq!(spike(&mut e, 15, 5 * GB), 0, "more than a week later");
+        assert_eq!(spike(&mut e, 16, 5 * GB), 1);
     }
     #[test]
     fn a_day_the_user_expected_is_not_a_first_unusual_day() {
