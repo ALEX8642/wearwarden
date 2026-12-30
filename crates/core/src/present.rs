@@ -37,9 +37,9 @@ pub fn is_about_volume(alert: &Alert) -> bool {
 pub fn alert_sentence(alert: &Alert) -> String {
     let program = &alert.app.program;
     if !is_about_volume(alert) && alert.days > 0 {
+        // The burst has only begun, so it is too early to say how much it matters.
         return format!(
-            "{program} saves the same files again and again on most days: {} of the last 7.",
-            alert.days
+            "{program} saves the same files again and again on most days. Details: tray icon, Alerts."
         );
     }
     if !is_about_volume(alert) {
@@ -64,11 +64,14 @@ pub fn alert_sentence(alert: &Alert) -> String {
 
 /// Whether the drive is at risk, and whether the writing is worth reporting anyway.
 fn verdict(alert: &Alert, a_day: u64) -> String {
-    // A single big day may be a download, so only rewriting is called something to fix.
-    let start = match (wear(a_day), alert.rewriting) {
+    // A single big day may be a download, and a burst a day may be work the program has to do, so only
+    // steady rewriting is called something to fix.
+    let start = match (wear(a_day), alert.rewriting && alert.days == 0) {
         (Wear::Fine, _) => "Not a worry for your SSD",
         (Wear::WorthFixing, true) => "Worth fixing when you can",
         (Wear::Urgent, true) => "Fix this soon",
+        (Wear::WorthFixing, false) if alert.days > 0 => "Worth a look",
+        (Wear::Urgent, false) if alert.days > 0 => "Look into this soon",
         (Wear::WorthFixing, false) => "Worth a look if it happens often",
         (Wear::Urgent, false) => "Look into this soon if it goes on",
     };
@@ -79,11 +82,24 @@ fn verdict(alert: &Alert, a_day: u64) -> String {
         share_a_year(a_day)
     );
     let made_this_way = !alert.known.is_empty() && alert.known.iter().all(|k| !k.avoidable);
-    // A burst a day may be work it has to do, and that cannot be seen from here.
     if alert.rewriting && alert.days == 0 && wear(a_day) == Wear::Fine && !made_this_way {
         text += "\nIt is still wasted, so it is worth reporting to whoever makes the program.";
     }
     text + "\n"
+}
+
+/// What to do about rewriting when no way to stop it is known.
+fn advice(alert: &Alert) -> &'static str {
+    match alert.a_day.map(wear) {
+        _ if alert.days == 0 => "\nIf you can do without the program, closing or removing it stops this.",
+        Some(Wear::Fine) => {
+            "\nYou don't need to do anything. If you know why it does this, choose \"This is expected\"."
+        }
+        _ => {
+            "\nIf you know why it does this, choose \"This is expected\". If not, look for a setting for how often it \
+             saves, or ask whoever makes it. If you don't need the program, closing or removing it stops this."
+        }
+    }
 }
 
 /// An alert as its window lays it out.
@@ -111,10 +127,14 @@ pub fn alert_text(alert: &Alert) -> AlertText {
         body.push(verdict(alert, a_day));
     }
     if alert.days > 0 {
-        body.push(format!(
-            "It did this on {} of the last 7 days. There may be a good reason for it, which WearWarden cannot see.",
+        let mut days = format!(
+            "It saved the same files again and again on {} of the 7 days up to this alert.",
             alert.days
-        ));
+        );
+        if alert.known.is_empty() {
+            days += " WearWarden cannot see why. It may be work the program has to do.";
+        }
+        body.push(days);
     }
     if let Some(typical) = alert.typical.filter(|_| volume) {
         body.push(format!("It normally writes about {} a day.", size(typical)));
@@ -125,8 +145,13 @@ pub fn alert_text(alert: &Alert) -> AlertText {
     });
     if alert.hours > 0 && !alert.rewrites.is_empty() {
         let rewritten = amount(alert, alert.rewritten);
+        let span = if alert.days > 0 {
+            " (which can be more than one day)"
+        } else {
+            ""
+        };
         body.push(format!(
-            "\nIn the last 24 hours this PC was on, it wrote {rewritten} over what was already there:"
+            "\nIn the last 24 hours this PC was on{span}, it wrote {rewritten} over what was already there:"
         ));
     }
     for r in alert.rewrites.iter().take(LISTED) {
@@ -166,7 +191,7 @@ pub fn alert_text(alert: &Alert) -> AlertText {
         }
     }
     if alert.rewriting && !alert.known.iter().any(|k| k.fix.is_some()) {
-        body.push("\nIf you can do without the program, closing or removing it stops this.".into());
+        body.push(advice(alert).into());
     }
     let paths: Vec<&str> = alert.rewrites.iter().map(|r| r.path.as_str()).collect();
     AlertText {
@@ -473,24 +498,62 @@ mod tests {
         assert!(!text.body.contains("normally"), "{}", text.body);
     }
     #[test]
-    fn a_habit_says_on_how_many_days_and_does_not_call_it_a_bug() {
+    fn a_habit_is_described_without_calling_it_a_fault() {
         let mut a = alert(vec![rewrite()]);
         (a.reason, a.rewriting, a.rewritten, a.hours) = (None, true, 24_000_000_000, 1);
         (a.days, a.a_day) = (5, Some(24_000_000_000));
         assert_eq!(
             alert_sentence(&a),
-            "a.exe saves the same files again and again on most days: 5 of the last 7."
+            "a.exe saves the same files again and again on most days. Details: tray icon, Alerts."
         );
         let text = alert_text(&a);
         assert_eq!(
             text.heading,
             "a.exe saves the same files again and again on most days"
         );
-        let why = "It did this on 5 of the last 7 days. There may be a good reason for it, which WearWarden cannot see.";
-        assert!(text.body.contains(why), "{}", text.body);
-        assert!(!text.body.contains("wasted"), "{}", text.body);
-        a.a_day = Some(3_000_000_000);
-        assert!(!alert_text(&a).body.contains("wasted"));
+        assert!(
+            text.body.starts_with("Worth a look: 24 GB every day"),
+            "{}",
+            text.body
+        );
+        for part in [
+            "It saved the same files again and again on 5 of the 7 days up to this alert. WearWarden cannot see why.",
+            "this PC was on (which can be more than one day), it",
+            "choose \"This is expected\". If not",
+        ] {
+            assert!(text.body.contains(part), "{part} missing from {}", text.body);
+        }
+        a.a_day = Some(300_000_000_000);
+        assert!(alert_text(&a).body.starts_with("Look into this soon: "));
+        a.a_day = Some(6_000_000_000);
+        let body = alert_text(&a).body;
+        assert!(body.contains("You don't need to do anything."), "{body}");
+        for word in ["wasted", "removing", "fix", "Fix"] {
+            assert!(!body.contains(word), "{word} in {body}");
+        }
+        // When it is known why, nothing says that it is not.
+        a.known = vec![crate::index::Explanation {
+            publisher: "Acme".into(),
+            program: "a.exe".into(),
+            files: vec!["x.json".into()],
+            what: "Its open tabs.".into(),
+            avoidable: true,
+            fix: None,
+            cost: None,
+            link: "https://x".into(),
+        }];
+        let body = alert_text(&a).body;
+        assert!(
+            body.contains("5 of the 7 days") && !body.contains("cannot see"),
+            "{body}"
+        );
+        // How much it wrote today is another matter than on how many days it rewrote.
+        a.reason = Some(Reason::DailyCap);
+        let text = alert_text(&a);
+        assert_eq!(text.heading, "a.exe wrote 31 GB in a day");
+        assert!(text
+            .body
+            .contains("It saved the same files again and again on 5 of"));
     }
     #[test]
     fn an_alert_about_how_much_lists_the_folders_and_a_file_that_stands_out() {

@@ -138,6 +138,12 @@ fn folder(path: &str) -> String {
     format!("{}{ANY_FILE}", &pattern[..end])
 }
 
+/// What the user expects that this file falls under.
+fn covering(expected: &Expected, path: &str) -> Option<String> {
+    let ways = [pattern(path), folder(path), ANY_FILE.into()];
+    ways.into_iter().find(|p| expected.contains_key(p))
+}
+
 impl Window {
     /// Call about once a minute while the PC is awake.
     pub fn awake(&mut self, hour: u32) {
@@ -272,10 +278,7 @@ impl Window {
         let mut unexpected = Vec::new();
         let mut covered: HashMap<String, (Hours, Vec<&Files>)> = HashMap::new();
         for file in found.files.values() {
-            let covering = [pattern(&file.path), folder(&file.path), ANY_FILE.into()]
-                .into_iter()
-                .find(|p| expected.contains_key(p));
-            match covering {
+            match covering(expected, &file.path) {
                 Some(p) => {
                     let together = covered.entry(p).or_default();
                     add_hours(&mut together.0, &file.hours);
@@ -363,6 +366,23 @@ impl Window {
         if let Some(app) = self.apps.get_mut(app) {
             // It cannot be told apart from what was just answered.
             app.restored.clear();
+        }
+    }
+
+    /// What the user expects of `app` goes up to what those files are at now.
+    pub fn settle(&mut self, app: &AppKey) {
+        let (Some(found), Some(expected)) = (self.apps.get(app), self.expected.get_mut(app)) else {
+            return;
+        };
+        let mut rates: HashMap<String, Hours> = HashMap::new();
+        for file in found.files.values() {
+            if let Some(p) = covering(expected, &file.path) {
+                add_hours(rates.entry(p).or_default(), &file.hours);
+            }
+        }
+        for (pattern, hours) in rates {
+            let e = expected.entry(pattern).or_default();
+            *e = rate(&hours).max(*e);
         }
     }
 

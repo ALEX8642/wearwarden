@@ -82,6 +82,10 @@ pub fn is_rewriting(hours: &BTreeMap<u32, u64>, now: u32) -> bool {
         && hours.get(&now).is_some_and(|h| *h >= IN_AN_HOUR)
 }
 
+/// The least rewritten in a day that counts towards a habit. More than for steady rewriting, where the
+/// many hours say something too: ordinary programs have passed 3 GB in one session.
+pub const HABIT_A_DAY: u64 = 5 * GB;
+
 /// On this many of the last seven days, today included, a burst is no longer a one-off.
 pub const HABIT_DAYS: usize = 5;
 
@@ -90,10 +94,16 @@ pub fn habit_days(today: u32) -> RangeInclusive<u32> {
     today.saturating_sub(6)..=today
 }
 
-/// Whether a program that rewrote at least `REWRITING_TOTAL` on each of `days` does so most days, and
-/// again today. It cannot be known why: a program may have a good reason.
-pub fn is_habit(days: &BTreeSet<u32>, today: u32) -> bool {
-    days.contains(&today) && days.range(habit_days(today)).count() >= HABIT_DAYS
+/// How many of `days` are in the last week, if they are most of it and today is one, or 0. `days` are
+/// those on which a program rewrote at least `HABIT_A_DAY`. It cannot be known why: a program may have
+/// a good reason.
+pub fn habit(days: &BTreeSet<u32>, today: u32) -> u32 {
+    let lately = days.range(habit_days(today)).count();
+    if days.contains(&today) && lately >= HABIT_DAYS {
+        lately as u32
+    } else {
+        0
+    }
 }
 
 fn median(days: &[u64]) -> u64 {
@@ -171,7 +181,7 @@ mod tests {
     }
     #[test]
     fn a_habit_is_most_days_of_the_last_week_and_today() {
-        let habit = |days: &[u32], today| is_habit(&days.iter().copied().collect(), today);
+        let habit = |days: &[u32], today| habit(&days.iter().copied().collect(), today) > 0;
         assert!(habit(&[10, 11, 12, 13, 14], 14));
         assert!(habit(&[8, 9, 11, 13, 14], 14), "days off do not matter");
         assert!(!habit(&[11, 12, 13, 14], 14), "too few");
