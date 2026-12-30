@@ -76,13 +76,11 @@ impl File {
                 continue;
             }
             self.parts[at].placed = self.parts[at].bytes;
-            let program = &self.parts[at].program;
-            let its = self.parts.iter().filter(|p| p.program == *program);
-            let all = its.fold(0, |sum: u64, p| sum.saturating_add(p.bytes));
-            places
-                .entry(program.clone())
-                .or_default()
-                .add(&self.path, new, all);
+            let mut program = self.parts[at].program.clone();
+            if places.len() >= MOST_PROGRAMS && !places.contains_key(&program) {
+                program = OTHERS.into();
+            }
+            places.entry(program).or_default().add(&self.path, new);
         }
     }
 }
@@ -320,6 +318,15 @@ mod tests {
             [(r"C:\".into(), 50_000 * MB), (r"C:\Temp\".into(), 50_000 * MB)]
         );
         assert!(m.places.is_empty());
+    }
+    #[test]
+    fn countless_programs_do_not_fill_memory() {
+        let mut m = Meter::default();
+        for n in 0..60_000 {
+            m.write(&program(&format!("{n}")), &format!(r"C:\{n}"), MB, Some(MB), 1);
+            assert!(m.places.len() <= MOST_PROGRAMS + 1);
+        }
+        assert!(m.drain(0).len() <= MOST_PROGRAMS + 1);
     }
     #[test]
     fn small_amounts_are_not_rewriting() {

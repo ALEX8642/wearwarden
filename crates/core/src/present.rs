@@ -460,11 +460,10 @@ mod tests {
     fn an_alert_about_how_much_lists_the_folders_and_a_file_that_stands_out() {
         let mut a = alert(vec![]);
         assert!(!alert_text(&a).body.contains("Where"));
-        let place = |file_written| Place {
-            folder: r"C:\Acme\".into(),
-            written: 30_000_000_000,
-            file: "big.db".into(),
-            file_written,
+        let place = |file_written| {
+            let mut place = Place::new(r"C:\Acme\big.db", file_written);
+            place.written = 30_000_000_000;
+            place
         };
         a.places = vec![place(20_000_000_000), place(1_000_000_000)];
         let body = alert_text(&a).body;

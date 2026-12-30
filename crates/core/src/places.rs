@@ -11,9 +11,26 @@ pub struct Place {
     /// Ends with a backslash.
     pub folder: String,
     pub written: u64,
-    /// The file there that was written most, and how much.
+    /// If one file there got more than all the others together, it is this one, and at least this much
+    /// went to it. Otherwise this is any of them.
     pub file: String,
     pub file_written: u64,
+    /// How far `file` is ahead of the others.
+    #[serde(skip)]
+    lead: u64,
+}
+
+impl Place {
+    pub fn new(path: &str, bytes: u64) -> Self {
+        let start = path.rfind('\\').map_or(0, |at| at + 1);
+        Self {
+            folder: path[..start].into(),
+            written: bytes,
+            file: path[start..].into(),
+            file_written: bytes,
+            lead: bytes,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -27,15 +44,8 @@ fn above(folder: &str) -> Option<&str> {
 }
 
 impl Places {
-    /// `file_written` is what the program wrote to this file in all, and `bytes` how much of it is new.
-    pub fn add(&mut self, path: &str, bytes: u64, file_written: u64) {
-        let start = path.rfind('\\').map_or(0, |at| at + 1);
-        self.put(Place {
-            folder: path[..start].into(),
-            written: bytes,
-            file: path[start..].into(),
-            file_written,
-        });
+    pub fn add(&mut self, path: &str, bytes: u64) {
+        self.put(Place::new(path, bytes));
         self.keep_small();
     }
 
@@ -52,8 +62,15 @@ impl Places {
             return;
         };
         place.written = place.written.saturating_add(new.written);
-        if new.file_written > place.file_written {
+        // A majority vote, so that one name for each folder is enough to remember.
+        if new.file.eq_ignore_ascii_case(&place.file) {
+            place.file_written = place.file_written.saturating_add(new.file_written);
+            place.lead = place.lead.saturating_add(new.lead);
+        } else if new.lead > place.lead {
             (place.file, place.file_written) = (new.file, new.file_written);
+            place.lead = new.lead - place.lead;
+        } else {
+            place.lead -= new.lead;
         }
     }
 
@@ -114,10 +131,10 @@ mod tests {
     #[test]
     fn names_the_folder_and_its_largest_file() {
         let mut p = Places::default();
-        p.add(r"C:\Acme\big.db", 70 * MB, 70 * MB);
-        p.add(r"C:\ACME\big.db", 10 * MB, 80 * MB);
-        p.add(r"C:\Acme\small.db", 5 * MB, 5 * MB);
-        p.add(r"D:\x\log.txt", 15 * MB, 15 * MB);
+        p.add(r"C:\Acme\big.db", 70 * MB);
+        p.add(r"C:\ACME\big.db", 10 * MB);
+        p.add(r"C:\Acme\small.db", 5 * MB);
+        p.add(r"D:\x\log.txt", 15 * MB);
         let expected = [
             (r"C:\Acme\".into(), 85, "big.db".into()),
             (r"D:\x\".into(), 15, "log.txt".into()),
@@ -129,10 +146,10 @@ mod tests {
     fn countless_small_folders_become_the_one_that_holds_them() {
         let mut p = Places::default();
         for n in 0..10_000 {
-            p.add(&format!(r"C:\Windows\Temp\{n:x}\scan.tmp"), MB, MB);
+            p.add(&format!(r"C:\Windows\Temp\{n:x}\scan.tmp"), MB);
             assert!(p.0.len() <= MOST_FOLDERS + 1);
         }
-        p.add(r"C:\Acme\big.db", 5_000 * MB, 5_000 * MB);
+        p.add(r"C:\Acme\big.db", 5_000 * MB);
         assert_eq!(p.total(), 15_000 * MB, "nothing gets lost");
         let found = top(&p);
         assert_eq!((found[0].0.as_str(), found[0].1), (r"C:\Windows\Temp\", 10_000));
@@ -142,7 +159,7 @@ mod tests {
     fn little_ones_everywhere_end_at_the_drive() {
         let mut p = Places::default();
         for n in 0..40 {
-            p.add(&format!(r"C:\{n}\x"), MB, MB);
+            p.add(&format!(r"C:\{n}\x"), MB);
         }
         assert_eq!(top(&p), [(r"C:\".into(), 40, "x".into())]);
     }
@@ -160,8 +177,8 @@ mod tests {
             "\u{e9}\\\u{130}",
         ] {
             for n in 0..60 {
-                p.add(path, 1, 1);
-                p.add(&format!(r"{path}\{n}\y"), 1, 1);
+                p.add(path, 1);
+                p.add(&format!(r"{path}\{n}\y"), 1);
             }
         }
         assert_eq!(p.total(), 8 * 120);
@@ -169,10 +186,21 @@ mod tests {
         assert!(Places::default().top(3).is_empty());
     }
     #[test]
+    fn the_file_that_got_most_is_found_among_many() {
+        let mut p = Places::default();
+        for n in 0..1_000 {
+            p.add(&format!(r"C:\a\{n}"), 2 * MB);
+            p.add(r"C:\a\big", 3 * MB);
+        }
+        let place = &p.top(1)[0];
+        assert_eq!(place.file, "big");
+        assert!(place.file_written * 2 >= place.written, "{place:?}");
+    }
+    #[test]
     fn two_can_be_put_together() {
         let (mut a, mut b) = (Places::default(), Places::default());
-        a.add(r"C:\a\1", 5 * MB, 5 * MB);
-        b.add(r"C:\a\2", 7 * MB, 7 * MB);
+        a.add(r"C:\a\1", 5 * MB);
+        b.add(r"C:\a\2", 7 * MB);
         a.absorb(b);
         assert_eq!(top(&a), [(r"C:\a\".into(), 12, "2".into())]);
     }

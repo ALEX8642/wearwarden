@@ -1035,7 +1035,7 @@ mod tests {
     /// Write this much to a file.
     fn wrote_to(path: &str, bytes: u64) -> Activity {
         let mut a = wrote("a.exe", bytes);
-        a.places.add(path, bytes, bytes);
+        a.places.add(path, bytes);
         a
     }
     fn folders(e: &mut Engine) -> Vec<String> {
