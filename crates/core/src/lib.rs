@@ -9,6 +9,7 @@ pub mod lookup;
 pub mod meter;
 pub mod outbox;
 pub mod paths;
+pub mod places;
 pub mod present;
 pub mod protocol;
 pub mod recorder;

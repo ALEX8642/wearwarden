@@ -1,5 +1,5 @@
 ; Build: cargo build --release, then ISCC installer\wearwarden.iss
-#define Version "0.3.0"
+#define Version "0.4.0"
 
 [Setup]
 AppId={{6B0C2F1E-6C3A-4C1B-9A52-7D0D2B5E9A41}
@@ -54,6 +54,9 @@ Root: HKLM; Subkey: "SOFTWARE\WearWarden"; ValueType: string; ValueName: "Online
 Filename: "{app}\wearwarden-tray.exe"; Description: "Start WearWarden"; Flags: nowait postinstall skipifsilent runasoriginaluser
 ; Without a wizard there is no box to tick. An update the service installs runs where no one could see the tray.
 Filename: "{app}\wearwarden-tray.exe"; Flags: nowait runasoriginaluser; Check: SilentOnDesktop
+
+[UninstallDelete]
+Type: files; Name: "{app}\wearwarden-tray.old"
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM wearwarden-tray.exe"; Flags: runhidden; RunOnceId: "tray"
@@ -129,11 +132,23 @@ end;
 { Until the new version is in place: if setup ends before that, the old one goes on. }
 var Interrupted, TrayWasOpen: Boolean;
 
+{ An update the service installs cannot start the tray where anyone would see it. A running program can
+  be renamed, though, so the old one goes on until it sees the new one and starts it. }
+function TrayMovedAside: Boolean;
+var Tray, Old: String;
+begin
+  Tray := ExpandConstant('{app}\wearwarden-tray.exe');
+  Old := ExpandConstant('{app}\wearwarden-tray.old');
+  DeleteFile(Old);
+  Result := RenameFile(Tray, Old);
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
   Interrupted := True;
-  if Run('{sys}\taskkill.exe', '/F /IM wearwarden-tray.exe') then TrayWasOpen := True;
+  if OnDesktop or not TrayMovedAside then
+    if Run('{sys}\taskkill.exe', '/F /IM wearwarden-tray.exe') then TrayWasOpen := True;
   if not ServiceStopped then
     Result := 'The WearWarden service could not be stopped. Restart Windows, then run this again.';
 end;
@@ -162,6 +177,8 @@ procedure DeinitializeSetup;
 var Code: Integer;
 begin
   if not Interrupted then exit;
+  if not FileExists(ExpandConstant('{app}\wearwarden-tray.exe')) then
+    RenameFile(ExpandConstant('{app}\wearwarden-tray.old'), ExpandConstant('{app}\wearwarden-tray.exe'));
   Run('{sys}\sc.exe', 'start WearWarden');
   if TrayWasOpen and OnDesktop then
     ExecAsOriginalUser(ExpandConstant('{app}\wearwarden-tray.exe'), '', '', SW_SHOWNORMAL, ewNoWait, Code);

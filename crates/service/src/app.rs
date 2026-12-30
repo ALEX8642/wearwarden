@@ -24,7 +24,7 @@ use wearwarden_core::{
     protocol::{Request, Response, Status},
     recorder,
     sample::AppKey,
-    store::Store,
+    store::{error_number, Store},
     update::verify_update,
 };
 use windows_service::{
@@ -190,6 +190,7 @@ fn activity(drained: Vec<Drained>, publishers: &mut Publishers) -> (Vec<Activity
                 app,
                 written: d.written,
                 rewritten: d.rewritten,
+                places: d.places,
             })
         })
         .collect();
@@ -238,7 +239,7 @@ fn engine_loop(
         config::Config::default()
     });
     let store = Store::open(&options.data.join("history.db")).map_err(|e| {
-        recorder::fault(Code::History, None);
+        recorder::fault(Code::History, error_number(&e));
         recorder::stop();
         e.to_string()
     })?;
@@ -338,8 +339,8 @@ fn engine_loop(
             }
             Message::Stop => break,
         }
-        if let Some(code) = engine.take_fault() {
-            recorder::fault(code, None);
+        if let Some((code, number)) = engine.take_fault() {
+            recorder::fault(code, number);
         }
         recorder::flush_due();
     }

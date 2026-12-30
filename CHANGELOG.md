@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0 (alpha)
+- Alerts about how much a program wrote list the folders most of it went to, and the file that stands out in each.
+- The app says when a new version is out, and the tray menu links to it. Earlier versions looked for full releases only,
+  and there were none.
+- If you let updates install by themselves, the tray comes back as the new version.
+- When the history cannot be read or saved, the error report includes SQLite's error number, so the cause can be found.
+
 ## 0.3.0 (alpha)
 - Alerts say whether your SSD is at risk: about how much of a typical 1 TB drive's rated life the writing would use in a
   year. Waste that is no danger to the drive is still reported, and says so.

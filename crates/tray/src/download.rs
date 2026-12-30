@@ -5,10 +5,16 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use wearwarden_core::{diag::Code, present::should_fetch, protocol::Request, recorder};
+use wearwarden_core::{
+    diag::Code,
+    present::should_fetch,
+    protocol::Request,
+    recorder,
+    update::{newer_release, Release},
+};
 
 const INDEX: &str = "https://raw.githubusercontent.com/ALEX8642/wearwarden/main/index/v2.json";
-const LATEST: &str = "https://api.github.com/repos/ALEX8642/wearwarden/releases/latest";
+const RELEASES: &str = "https://api.github.com/repos/ALEX8642/wearwarden/releases?per_page=20";
 const LARGEST: u64 = 5_000_000;
 const LARGEST_PACKAGE: u64 = 100_000_000;
 const LONGEST: Duration = Duration::from_secs(900);
@@ -47,33 +53,6 @@ fn get(url: &str) -> Option<String> {
     String::from_utf8(get_bytes(url, LARGEST)?).ok()
 }
 
-struct Release {
-    version: String,
-    setup: Option<String>,
-    signature: Option<String>,
-}
-
-fn newer_release() -> Option<Release> {
-    let release: serde_json::Value = serde_json::from_str(&get(LATEST)?).ok()?;
-    let version = release
-        .get("tag_name")?
-        .as_str()?
-        .trim_start_matches('v')
-        .to_string();
-    let parse = |v: &str| -> Option<Vec<u32>> { v.split('.').map(|n| n.parse().ok()).collect() };
-    let asset = |suffix: &str| {
-        release.get("assets")?.as_array()?.iter().find_map(|a| {
-            let url = a.get("browser_download_url")?.as_str()?;
-            url.ends_with(suffix).then(|| url.to_string())
-        })
-    };
-    (parse(&version)? > parse(env!("CARGO_PKG_VERSION"))?).then(|| Release {
-        setup: asset("setup.exe"),
-        signature: asset("setup.exe.sig"),
-        version,
-    })
-}
-
 /// Hand the package to the service, which installs it only if the admin chose silent updates and
 /// the signature holds.
 fn try_install(release: &Release) -> Option<()> {
@@ -95,10 +74,15 @@ fn try_install(release: &Release) -> Option<()> {
     matches!(client::ask(&request), Ok(wearwarden_core::protocol::Response::Ok)).then_some(())
 }
 
-/// Runs for the life of the tray app.
-pub fn run(shared: Arc<Mutex<settings::Settings>>, notify: impl Fn(&str)) {
+/// Runs for the life of the tray app. Leaves the version of a release the user can get in `available`.
+pub fn run(
+    shared: Arc<Mutex<settings::Settings>>,
+    available: Arc<Mutex<Option<String>>>,
+    notify: impl Fn(&str),
+) {
     let cache = settings::folder().join("index-v2.json");
     let (mut fetched, mut checked) = (None, None);
+    let mut told = String::new();
     loop {
         let choices = shared.lock().map(|s| s.clone()).unwrap_or_default();
         // First, so that nothing on the network can hold them up. The service keeps these, but
@@ -130,11 +114,22 @@ pub fn run(shared: Arc<Mutex<settings::Settings>>, notify: impl Fn(&str)) {
         }
         if should_fetch(choices.check_updates, checked, today) {
             checked = Some(today);
-            if let Some(release) = newer_release() {
+            let list = get(RELEASES);
+            if let Some(release) = list.and_then(|list| newer_release(&list, env!("CARGO_PKG_VERSION"))) {
                 let version = &release.version;
-                match try_install(&release) {
-                    Some(()) => notify(&format!("WearWarden is updating to {version}.")),
-                    None => notify(&format!("WearWarden {version} is available.")),
+                if try_install(&release).is_some() {
+                    notify(&format!("WearWarden is updating to {version}."));
+                } else {
+                    if let Ok(mut available) = available.lock() {
+                        *available = Some(version.clone());
+                    }
+                    // Once is enough: the menu goes on offering it.
+                    if told != *version {
+                        notify(&format!(
+                            "WearWarden {version} is available. Right-click the tray icon to get it."
+                        ));
+                        told.clone_from(version);
+                    }
                 }
             }
         }

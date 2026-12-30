@@ -55,6 +55,12 @@ The number goes up with every release from here on; the four alphas before it al
   life the program would use in a year, and an alert says whether to worry. First guess at the levels: under 1% a year is
   fine, 1 to 10% is worth fixing, over 10% is urgent.
 
+## 0.4.0
+- [x] Alerts about volume say where the writing went.
+- [x] New versions are announced, pre-releases included.
+- [x] The tray survives an update the service installs by itself.
+- [ ] Update signing key in place, and one automatic update tested from start to finish.
+
 ## Next
 1. Compare WearWarden with the closest similar tools: slow rewriting, a fast runaway and a big normal download.
    If another one catches the slow case, stays quiet on the download and is as light, this app is retired in its favour.
@@ -86,7 +92,6 @@ If not, Windows warns about an unknown publisher; the README says so.
 - A rename that fails is taken to have worked, as the trace does not match results to requests.
 - A program that replaces its own file just before its signature is checked is judged by the new file.
 - The 20-times count is not saved, so a large file rewritten slowly on a PC restarted daily can be missed.
-- The tray stays closed after an update the service installs by itself.
 - A community list near 5 MB can exceed the 6 MB pipe message limit.
 - A badly wrong system clock can erase all history.
 - Other accounts' program names (not paths) appear in "Top writers".
