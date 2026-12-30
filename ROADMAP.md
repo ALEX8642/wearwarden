@@ -63,7 +63,7 @@ The number goes up with every release from here on; the four alphas before it al
 
 ## Next
 1. Compare WearWarden with the closest similar tools: slow rewriting, a fast runaway and a big normal download.
-   If another one catches the slow case, stays quiet on the download and is as light, this app is retired in its favour.
+   If another one catches the slow case, stays quiet on the download and is as light, consider retiring this app in its favour.
    The list of known heavy writers stays either way.
 2. If it stays: a README section on which tool suits which goal, and where the others are the better pick.
 3. To decide: a warning when all programs together write enough to matter, though none stands out.

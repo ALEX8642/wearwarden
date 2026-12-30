@@ -46,7 +46,7 @@ program.
 **This table comes from reading their documentation, and for the first three some of their code, on 2026-12-29.** A side by side test of
 those three and WearWarden started that day: slow rewriting, a fast runaway, a big normal download, and what each tool uses
 itself. The results will go here, whoever comes out ahead. If another tool catches the slow case, stays quiet on the
-download and is as light, I plan to retire WearWarden and point here instead. The
+download and is as light, I'll consider retiring WearWarden and pointing to that one instead. The
 [list of known heavy writers](docs/known-heavy-writers.md) stays either way.
 
 Made one of these and something here is wrong or unfair? Please [say so](https://github.com/ALEX8642/wearwarden/issues).
