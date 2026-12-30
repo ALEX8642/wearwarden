@@ -441,7 +441,13 @@ impl Engine {
             alert.known = self.index.known(&alert.app, &alert.rewrites);
             alert.a_day = Some(self.a_day(alert));
             for place in &mut alert.places {
-                place.folder = redact_other_users(&place.folder, self.profile.as_deref());
+                let hide = |path: &str| redact_other_users(path, self.profile.as_deref());
+                // The file can be in folders further down, which are as private.
+                let path = format!("{}{}", place.folder, place.file);
+                if hide(&path) != path {
+                    place.file = place.file.rsplit('\\').next().unwrap_or_default().into();
+                }
+                place.folder = hide(&place.folder);
             }
         }
         for rewrite in alerts.iter_mut().flat_map(|a| a.rewrites.iter_mut()) {
@@ -1056,6 +1062,14 @@ mod tests {
         // An alert about rewriting takes the place of this one, and keeps what it said.
         assert_eq!(rewrite(&mut e, 10, FILE), 1);
         assert_eq!(folders(&mut e).len(), 2);
+    }
+    #[test]
+    fn folders_of_other_users_stay_hidden_when_counted_together() {
+        let mut e = engine();
+        e.set_profile(Some(r"C:\Users\me".into()));
+        let files = (0..20).map(|n| wrote_to(&format!(r"C:\Users\user{n}\Secret\x.db"), 3 * GB));
+        assert_eq!(tick(&mut e, 10, 240, files.collect()), 1);
+        assert_eq!(folders(&mut e), [r"C:\Users\x.db"]);
     }
     #[test]
     fn an_alert_about_rewriting_alone_names_files_and_not_folders() {

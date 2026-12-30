@@ -140,15 +140,23 @@ begin
   Tray := ExpandConstant('{app}\wearwarden-tray.exe');
   Old := ExpandConstant('{app}\wearwarden-tray.old');
   DeleteFile(Old);
-  Result := RenameFile(Tray, Old);
+  Result := not FileExists(Tray) or RenameFile(Tray, Old);
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
   Interrupted := True;
-  if OnDesktop or not TrayMovedAside then
+  if OnDesktop then
+  begin
     if Run('{sys}\taskkill.exe', '/F /IM wearwarden-tray.exe') then TrayWasOpen := True;
+  end
+  else if not TrayMovedAside then
+  begin
+    { Leave all as it is: the next daily check tries again. }
+    Result := 'An older tray app is still running.';
+    exit;
+  end;
   if not ServiceStopped then
     Result := 'The WearWarden service could not be stopped. Restart Windows, then run this again.';
 end;

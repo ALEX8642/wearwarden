@@ -12,7 +12,7 @@ pub struct Place {
     pub folder: String,
     pub written: u64,
     /// If one file there got more than all the others together, it is this one, and at least this much
-    /// went to it. Otherwise this is any of them.
+    /// went to it. Otherwise this is any of them. It can be further down, as in `sub\x.db`.
     pub file: String,
     pub file_written: u64,
     /// How far `file` is ahead of the others.
@@ -99,7 +99,10 @@ impl Places {
                 let Some(mut place) = self.0.remove(&key) else {
                     continue;
                 };
-                place.folder = above(&place.folder).unwrap_or_default().to_string();
+                let end = above(&place.folder).unwrap_or_default().len();
+                // Files in different folders are different files, whatever they are called.
+                place.file.insert_str(0, &place.folder[end..]);
+                place.folder.truncate(end);
                 self.put(place);
             }
         }
@@ -161,7 +164,13 @@ mod tests {
         for n in 0..40 {
             p.add(&format!(r"C:\{n}\x"), MB);
         }
-        assert_eq!(top(&p), [(r"C:\".into(), 40, "x".into())]);
+        let found = &p.top(3)[0];
+        assert_eq!((found.folder.as_str(), found.written), (r"C:\", 40 * MB));
+        assert!(found.file.ends_with(r"\x"), "{found:?}");
+        assert!(
+            found.file_written < 20 * MB,
+            "each folder has its own x: {found:?}"
+        );
     }
     #[test]
     fn odd_paths_do_no_harm() {

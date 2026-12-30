@@ -129,7 +129,7 @@ pub fn alert_text(alert: &Alert) -> AlertText {
         body.push("\nWhere most of it went:".into());
     }
     for p in &alert.places {
-        let mostly = if p.file_written >= p.written / 2 {
+        let mostly = if p.file_written > p.written / 2 {
             format!(", mostly {}", p.file)
         } else {
             String::new()
