@@ -4,7 +4,7 @@ use crate::{
     diag::Entry,
     paths::known_folders,
     places::Place,
-    protocol::Status,
+    protocol::{Notice, Status},
     rules::{REALERT_MULTIPLE, REWRITING_HOURS, REWRITING_TOTAL},
     wear::{share_a_year, wear, Wear},
 };
@@ -212,7 +212,12 @@ pub fn alert_text(alert: &Alert) -> AlertText {
             body.push(format!("What that costs: {cost}"));
         }
     }
-    if alert.rewriting && !alert.known.iter().any(|k| k.fix.is_some()) {
+    if let Some(version) = &alert.fixed_in {
+        body.push(format!(
+            "\nA known problem of this program is solved in version {version}. Update it to get the fix."
+        ));
+    }
+    if alert.rewriting && alert.fixed_in.is_none() && !alert.known.iter().any(|k| k.fix.is_some()) {
         body.push(advice(alert).into());
     }
     let paths: Vec<&str> = alert.rewrites.iter().map(|r| r.path.as_str()).collect();
@@ -221,6 +226,44 @@ pub fn alert_text(alert: &Alert) -> AlertText {
         body: body.join("\n"),
         paths: paths.join("\n"),
     }
+}
+
+pub fn notice_sentence(notice: &Notice) -> String {
+    let name = &notice.problem.name;
+    match &notice.problem.fixed_in {
+        Some(version) => format!(
+            "{name} writes more than it needs to, and version {version} solves it. Details: tray icon, Alerts."
+        ),
+        None => format!("{name} is known to write more than it needs to. Details: tray icon, Alerts."),
+    }
+}
+
+/// The heading and text of the window about a known problem.
+pub fn notice_text(notice: &Notice) -> (String, String) {
+    let p = &notice.problem;
+    let mut text = vec![p.what.clone()];
+    if let Some(fixed) = &p.fixed_in {
+        let yours = notice.version.as_ref().map_or(String::new(), |v| {
+            format!(" {} on this PC is version {v}.", p.program)
+        });
+        text.push(format!(
+            "Solved in version {fixed}.{yours} Update it to get the fix."
+        ));
+        return (
+            format!("An update solves a problem of {}", p.name),
+            text.join("\n\n"),
+        );
+    }
+    text.push(format!(
+        "This was measured in version {}. It can be less on your PC, and WearWarden raises an alert if it is a lot.",
+        p.measured
+    ));
+    if let Some(fix) = &p.fix {
+        text.push(format!("What you can do: {fix}"));
+    }
+    text.push("You will hear about it once more if a version that solves it comes out.".into());
+    let heading = format!("{} is known to write more than it needs to", p.name);
+    (heading, text.join("\n\n"))
 }
 
 /// Windows may cut off a longer one.
@@ -552,6 +595,7 @@ mod tests {
             }],
             debug_log: None,
             nearest: None,
+            notices: vec![],
         };
         let (heading, text, well) = status_text(Some(&status), &[]);
         assert_eq!((heading.as_str(), well), ("Something is not working", false));
@@ -583,6 +627,7 @@ mod tests {
             days: 0,
             at_least: false,
             known: vec![],
+            fixed_in: None,
             a_day: None,
         }
     }
@@ -712,6 +757,26 @@ mod tests {
         assert!(!text.body.contains("more"));
     }
     #[test]
+    fn a_notice_says_what_to_do_or_which_version_solves_it() {
+        let mut notice = Notice {
+            problem: crate::index::Index::shipped().problems.remove(0),
+            version: Some("1.5.0.0".into()),
+            new: true,
+        };
+        let (heading, text) = notice_text(&notice);
+        assert!(heading.contains("known to write more than it needs to"));
+        assert!(text.contains("Uninstall") && text.contains("once more"), "{text}");
+        notice.problem.fixed_in = Some("1.6".into());
+        let (heading, text) = notice_text(&notice);
+        assert!(heading.contains("An update solves"));
+        assert!(
+            text.contains("Solved in version 1.6. esrv_svc.exe on this PC is version 1.5.0.0."),
+            "{text}"
+        );
+        assert!(!text.contains("Uninstall"));
+        assert!(notice_sentence(&notice).contains("version 1.6 solves it"));
+    }
+    #[test]
     fn a_known_program_is_explained_with_what_changing_it_costs() {
         let mut a = alert(vec![rewrite()]);
         (a.reason, a.rewriting) = (None, true);
@@ -809,6 +874,7 @@ mod tests {
             errors: vec![],
             debug_log: None,
             nearest,
+            notices: vec![],
         }
     }
 

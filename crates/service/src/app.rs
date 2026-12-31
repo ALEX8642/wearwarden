@@ -198,7 +198,13 @@ fn activity(drained: Vec<Drained>, publishers: &mut Publishers) -> (Vec<Activity
 }
 
 /// Take what was written since the last time to the engine.
-fn tick(watch: &Watch, engine: &mut Engine, publishers: &mut Publishers) {
+/// `listed` is where the programs with a listed problem are.
+fn tick(
+    watch: &Watch,
+    engine: &mut Engine,
+    publishers: &mut Publishers,
+    listed: &mut HashMap<AppKey, PathBuf>,
+) {
     let (drained, lost) = watch.drain(engine.since());
     recorder::debug("programs that wrote", drained.len() as u64);
     let hour = trace::hour();
@@ -206,11 +212,24 @@ fn tick(watch: &Watch, engine: &mut Engine, publishers: &mut Publishers) {
         engine.lost_events(hour);
     }
     let (activity, paths) = activity(drained, publishers);
+    let version = |path: &PathBuf| {
+        path.to_str().filter(|p| is_local_file_path(p))?;
+        signer::version(path)
+    };
+    // Only signed programs are listed, and only those on a local drive count as signed.
+    listed.extend(paths.iter().map(|(app, path)| (app.clone(), path.clone())));
+    listed.retain(|app, path| {
+        let here = engine.is_listed(app) && path.is_file();
+        if here {
+            // Looked up every time: a version that solves the problem may write too little to be seen.
+            engine.runs(app.clone(), version(path));
+        } else {
+            engine.is_gone(app);
+        }
+        here
+    });
     let raised = engine.tick(today(), hour, activity, &mut |app| Facts {
-        version: paths
-            .get(app)
-            .filter(|path| path.to_str().is_some_and(is_local_file_path))
-            .and_then(|path| signer::version(path)),
+        version: paths.get(app).and_then(version),
         drive_total: drive_win::system_drive_written(),
     });
     if raised > 0 {
@@ -286,9 +305,10 @@ fn engine_loop(
     });
 
     let mut publishers = Publishers::default();
+    let mut listed = HashMap::new();
     for message in rx {
         match message {
-            Message::Tick => tick(&watch, &mut engine, &mut publishers),
+            Message::Tick => tick(&watch, &mut engine, &mut publishers, &mut listed),
             Message::Request(Request::GetStatus, reply) => {
                 let _ = reply.send(Response::Status(Status {
                     version: env!("CARGO_PKG_VERSION").into(),
@@ -296,6 +316,7 @@ fn engine_loop(
                     errors: recorder::errors(),
                     debug_log: recorder::debug_tail(8000),
                     nearest: engine.nearest(),
+                    notices: engine.notices(),
                 }));
             }
             Message::Request(Request::SetDebug(on), reply) => {
@@ -334,7 +355,7 @@ fn engine_loop(
                 let _ = reply.send(engine.handle(request, today()));
             }
             Message::Save => {
-                tick(&watch, &mut engine, &mut publishers);
+                tick(&watch, &mut engine, &mut publishers, &mut listed);
                 engine.save();
             }
             Message::Stop => break,
@@ -344,7 +365,7 @@ fn engine_loop(
         }
         recorder::flush_due();
     }
-    tick(&watch, &mut engine, &mut publishers);
+    tick(&watch, &mut engine, &mut publishers, &mut listed);
     engine.save();
     // Do not leave the trace's session behind.
     trace::stop_stale();

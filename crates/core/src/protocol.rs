@@ -1,5 +1,7 @@
 //! What the tray and the service say to each other: a 4-byte length, then JSON.
-use crate::{diag::Entry, engine::Alert, report::Working, rules::Sensitivity, sample::AppKey};
+use crate::{
+    diag::Entry, engine::Alert, index::Problem, report::Working, rules::Sensitivity, sample::AppKey,
+};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
@@ -10,6 +12,11 @@ pub enum Request {
     GetAlerts,
     Expected(u64),
     Snooze(u64),
+    /// The user was told of a known problem, or has read about it.
+    Told {
+        id: String,
+        read: bool,
+    },
     /// Close an alert without silencing its program.
     Dismiss(u64),
     ShareText(u64),
@@ -46,6 +53,19 @@ pub struct Status {
     /// The program closest to an alert about rewriting, if any is at least half way.
     #[serde(default)]
     pub nearest: Option<Nearest>,
+    /// Known problems of programs that run here, until the user has read about them.
+    #[serde(default)]
+    pub notices: Vec<Notice>,
+}
+
+/// A program that runs here is listed as having a problem in the version it has.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Notice {
+    pub problem: Problem,
+    /// The version of the file.
+    pub version: Option<String>,
+    /// The user has not been told yet.
+    pub new: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

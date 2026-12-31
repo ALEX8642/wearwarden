@@ -7,7 +7,7 @@ use crate::{
     meter::Rewritten,
     paths::known_folders,
     places::{Place, Places},
-    protocol::{Nearest, Request, Response},
+    protocol::{Nearest, Notice, Request, Response},
     rules::{
         habit, habit_days, is_rewriting, judge, Reason, Sensitivity, HABIT_A_DAY, IN_AN_HOUR,
         REWRITING_HOURS, REWRITING_TOTAL,
@@ -19,7 +19,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 const MAX_ALERTS: usize = 50;
 /// Files listed in one alert, worst first.
@@ -42,6 +42,7 @@ const REWRITING: &str = "rewriting";
 const EXPECTED_FILES: &str = "expected_files";
 const RAISED: &str = "raised";
 const HABITS: &str = "habits";
+const TOLD: &str = "told";
 /// Hours before a program that goes on rewriting is reported again: about daily, not at midnight.
 const REWRITING_AGAIN_AFTER: u32 = 20;
 
@@ -78,6 +79,10 @@ pub struct Alert {
     /// What the community list says about these files. Filled in when asked for, never saved.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub known: Vec<Explanation>,
+    /// The version that solves a known problem of this program, if it has an earlier one. Filled in when
+    /// asked for, never saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed_in: Option<String>,
     /// What it writes in a day of 24 hours, as far as is known now. Filled in when asked for, never saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub a_day: Option<u64>,
@@ -196,6 +201,10 @@ pub struct Engine {
     alerts: Vec<Alert>,
     next_id: u64,
     versions: HashMap<AppKey, String>,
+    /// Programs with a listed problem that have written something, and the version they have now.
+    listed: HashMap<AppKey, Option<String>>,
+    /// Known problems the user was told of, and whether they have read about them.
+    told: BTreeMap<String, bool>,
     /// The profile folder of the user alerts are shown to.
     profile: Option<String>,
     saves: u64,
@@ -222,6 +231,8 @@ impl Engine {
             alerts: Vec::new(),
             next_id: 1,
             versions: HashMap::new(),
+            listed: HashMap::new(),
+            told: BTreeMap::new(),
             profile: None,
             saves: 0,
             fault: Cell::new(None),
@@ -249,6 +260,7 @@ impl Engine {
         let raised: Vec<(AppKey, Raised)> = self.kept(RAISED).unwrap_or_default();
         self.raised = raised.into_iter().collect();
         self.habits = self.kept(HABITS).unwrap_or_default();
+        self.told = self.kept(TOLD).unwrap_or_default();
     }
 
     fn kept<T: serde::de::DeserializeOwned>(&self, name: &str) -> Option<T> {
@@ -445,6 +457,7 @@ impl Engine {
                 days: if rewriting { days } else { 0 },
                 at_least: self.window.is_partial(),
                 known: Vec::new(),
+                fixed_in: None,
                 a_day: None,
             });
         }
@@ -512,6 +525,45 @@ impl Engine {
         }
     }
 
+    /// Whether it matters which version of this program runs here.
+    pub fn is_listed(&self, app: &AppKey) -> bool {
+        self.index.is_listed(app)
+    }
+
+    /// A listed program that wrote something is still here, in this version.
+    pub fn runs(&mut self, app: AppKey, version: Option<String>) {
+        self.listed.insert(app, version);
+    }
+
+    pub fn is_gone(&mut self, app: &AppKey) {
+        self.listed.remove(app);
+    }
+
+    /// Known problems the user has not read about yet. An alert says the same, so one that waits comes first.
+    pub fn notices(&self) -> Vec<Notice> {
+        let mut notices: Vec<Notice> = self
+            .listed
+            .iter()
+            .filter(|(app, _)| !self.alerts.iter().any(|a| a.app == **app))
+            .filter_map(|(app, version)| {
+                let problem = self.index.problem(app, version.as_deref())?.clone();
+                let told = self.told.get(&problem.id()).copied();
+                (told != Some(true)).then(|| Notice {
+                    problem,
+                    version: version.clone(),
+                    new: told.is_none(),
+                })
+            })
+            .collect();
+        notices.sort_by(|a, b| a.problem.name.cmp(&b.problem.name));
+        notices
+    }
+
+    fn tell(&mut self, id: String, read: bool) {
+        *self.told.entry(id).or_default() |= read;
+        self.keep(TOLD, &serde_json::to_string(&self.told).unwrap_or_default());
+    }
+
     /// The program closest to an alert about rewriting, if any is at least half way. One that has just
     /// had its alert, or is snoozed, is not on its way to one.
     pub fn nearest(&self) -> Option<Nearest> {
@@ -559,6 +611,9 @@ impl Engine {
         let mut alerts = self.alerts.clone();
         for alert in &mut alerts {
             alert.known = self.index.known(&alert.app, &alert.rewrites);
+            let version = self.listed.get(&alert.app).and_then(|v| v.as_deref());
+            let problem = self.index.problem(&alert.app, version);
+            alert.fixed_in = problem.and_then(|p| p.fixed_in.clone());
             alert.a_day = Some(self.a_day(alert));
             for place in &mut alert.places {
                 let hide = |path: &str| redact_other_users(path, self.profile.as_deref());
@@ -649,6 +704,13 @@ impl Engine {
             }
             Request::Snooze(id) => self.answer(id, |store, a| store.snooze(&a.app, day + 7)),
             Request::Dismiss(id) => self.answer(id, |_, _| Ok(())),
+            Request::Told { id, read } => {
+                // Only what is listed, so that nothing else can pile up.
+                if self.index.problems.iter().any(|p| p.id() == id) {
+                    self.tell(id, read);
+                }
+                Response::Ok
+            }
             Request::ShareText(id) => Response::Text(self.share(id)),
             Request::DeleteHistory => {
                 self.unsaved.clear();
@@ -659,6 +721,7 @@ impl Engine {
                 self.raised.clear();
                 self.habits.days.clear();
                 self.accepted.clear();
+                self.told.clear();
                 match self.store.delete_all() {
                     Ok(()) => Response::Ok,
                     Err(e) => Response::Error(e.to_string()),
@@ -697,6 +760,11 @@ impl Engine {
         };
         let alert = self.alerts.remove(at);
         if self.save_with(|store| act(store, &alert)) {
+            // The alert said what is known about the program, so there is no need to repeat it.
+            let version = self.listed.get(&alert.app).and_then(|v| v.as_deref());
+            if let Some(id) = self.index.problem(&alert.app, version).map(|p| p.id()) {
+                self.tell(id, true);
+            }
             return Response::Ok;
         }
         self.alerts.insert(at, alert);
@@ -1530,6 +1598,75 @@ mod tests {
         assert_eq!(rewrite(&mut e, 10, FILE), 1);
         assert_eq!(alerts(&mut e)[0].reason, None);
     }
+    fn list(fixed: &str) -> Request {
+        Request::SetIndex(format!(
+            r#"{{"entries":[],"problems":[{{"name":"Acme A","publisher":"Acme","program":"a.exe",
+            "measured":"1",{fixed}"what":"Its log.",
+            "link":"https://github.com/ALEX8642/wearwarden/blob/main/docs/x.md"}}]}}"#
+        ))
+    }
+
+    #[test]
+    fn a_known_problem_is_told_once_and_again_when_it_is_solved() {
+        let mut e = open(vec![]);
+        e.handle(list(""), 10);
+        assert!(e.notices().is_empty(), "it does not run here");
+        assert!(e.is_listed(&app("a.exe")) && !e.is_listed(&app("b.exe")));
+        e.runs(app("a.exe"), Some("1.5.0.0".into()));
+        let first = e.notices().remove(0);
+        assert!(first.new);
+        let told = |read| Request::Told {
+            id: first.problem.id(),
+            read,
+        };
+        e.handle(told(false), 10);
+        assert!(!e.notices()[0].new, "still there to read");
+        e.handle(told(true), 10);
+        assert!(e.notices().is_empty());
+
+        e.handle(list(r#""fixed_in":"1.6","#), 10);
+        let solved = e.notices().remove(0);
+        assert!(solved.new && solved.problem.fixed_in.as_deref() == Some("1.6"));
+        e.runs(app("a.exe"), Some("1.6.0.0".into()));
+        assert!(e.notices().is_empty(), "updated");
+        e.runs(app("a.exe"), Some("1.5.0.0".into()));
+        assert_eq!(e.notices().len(), 1);
+        e.is_gone(&app("a.exe"));
+        assert!(e.notices().is_empty(), "removed");
+    }
+    #[test]
+    fn what_was_told_outlives_a_restart_but_not_the_history() {
+        let disk = Restartable::new("told");
+        let start = || {
+            let mut e = disk.start();
+            e.handle(list(""), 10);
+            e.runs(app("a.exe"), None);
+            e
+        };
+        let mut e = start();
+        let id = e.notices()[0].problem.id();
+        e.handle(Request::Told { id, read: true }, 10);
+        drop(e);
+        let mut e = start();
+        assert!(e.notices().is_empty());
+        e.handle(Request::DeleteHistory, 10);
+        assert_eq!(e.notices().len(), 1);
+    }
+    #[test]
+    fn an_alert_takes_the_place_of_a_notice_and_names_the_fix() {
+        let mut e = open(vec![]);
+        e.handle(list(r#""fixed_in":"2.0","#), 10);
+        e.runs(app("a.exe"), Some("1.0.0.0".into()));
+        e.tick(10, 240, vec![wrote("a.exe", 60 * GB)], &mut |_| Facts::default());
+        let Response::Alerts(alerts) = e.handle(Request::GetAlerts, 10) else {
+            panic!()
+        };
+        assert_eq!(alerts[0].fixed_in.as_deref(), Some("2.0"));
+        assert!(e.notices().is_empty());
+        e.handle(Request::Dismiss(alerts[0].id), 10);
+        assert!(e.notices().is_empty(), "the alert said it");
+    }
+
     #[test]
     fn an_unexplained_day_does_not_become_normal() {
         let mut e = engine();

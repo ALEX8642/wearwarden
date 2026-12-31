@@ -12,12 +12,11 @@ const MAX_TEXT: usize = 400;
 /// The only place an explanation may link to.
 const LINKS: &str = "https://github.com/ALEX8642/wearwarden/blob/main/";
 /// Used until a newer one is downloaded, and by those who never download it.
-const SHIPPED: &str = include_str!("../../../index/v2.json");
+const SHIPPED: &str = include_str!("../../../index/v3.json");
 
 /// Why a known program writes these files, and what can be done. Only words: an alert still appears,
 /// and nothing here changes a program's settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Explanation {
     pub publisher: String,
     pub program: String,
@@ -35,30 +34,109 @@ pub struct Explanation {
 
 impl Explanation {
     fn is_valid(&self) -> bool {
-        let names = [&self.publisher, &self.program, &self.link]
-            .into_iter()
-            .chain(&self.files);
+        let names = [&self.publisher, &self.program].into_iter().chain(&self.files);
         let texts = [Some(&self.what), self.fix.as_ref(), self.cost.as_ref()];
-        let plain = |s: &String, most: usize| s.len() <= most && !s.chars().any(char::is_control);
         names.into_iter().all(|s| plain(s, MAX_STRING))
             && texts.into_iter().flatten().all(|s| plain(s, MAX_TEXT))
-            && self.link.starts_with(LINKS)
-            && !self.link.contains("..")
+            && is_ours(&self.link)
     }
 }
 
-/// Community signatures. Plain data: it is only ever compared against.
+fn plain(s: &str, most: usize) -> bool {
+    s.len() <= most && !s.chars().any(char::is_control)
+}
+
+fn is_ours(link: &str) -> bool {
+    plain(link, MAX_STRING) && link.starts_with(LINKS) && !link.contains("..")
+}
+
+/// A program measured writing far more than it needs to, and the version that solved it, if one did.
+/// Like an explanation, only words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Problem {
+    /// What people know the program as.
+    pub name: String,
+    pub publisher: String,
+    pub program: String,
+    /// The version it was measured in, as the program calls it.
+    pub measured: String,
+    /// The first version of the file `program` that has the problem, if earlier ones do not.
+    #[serde(default)]
+    pub since: Option<String>,
+    /// The first version of the file `program` that no longer has it.
+    #[serde(default)]
+    pub fixed_in: Option<String>,
+    pub what: String,
+    #[serde(default)]
+    pub fix: Option<String>,
+    pub link: String,
+}
+
+impl Problem {
+    fn is_valid(&self) -> bool {
+        let names = [&self.name, &self.publisher, &self.program, &self.measured];
+        let versions = [&self.since, &self.fixed_in];
+        names.into_iter().all(|s| plain(s, MAX_STRING))
+            && [Some(&self.what), self.fix.as_ref()]
+                .into_iter()
+                .flatten()
+                .all(|s| plain(s, MAX_TEXT))
+            && versions.into_iter().flatten().all(|v| numbers(v).is_some())
+            && is_ours(&self.link)
+    }
+
+    fn is_of(&self, app: &AppKey) -> bool {
+        app.publisher.as_ref() == Some(&self.publisher) && self.program.eq_ignore_ascii_case(&app.program)
+    }
+
+    /// Whether this version of the file has the problem. One that cannot be read is not accused of
+    /// anything that depends on it.
+    fn affects(&self, version: Option<&str>) -> bool {
+        let installed = version.and_then(numbers);
+        let compare = |with: &Option<String>, affected: fn(&[u32; 4], &[u32; 4]) -> bool| match with {
+            None => true,
+            Some(with) => numbers(with)
+                .zip(installed)
+                .is_some_and(|(with, installed)| affected(&installed, &with)),
+        };
+        compare(&self.since, |installed, since| installed >= since)
+            && compare(&self.fixed_in, |installed, fixed| installed < fixed)
+    }
+
+    /// The same problem is news again once there is a version that solves it.
+    pub fn id(&self) -> String {
+        let fixed = self.fixed_in.as_deref().unwrap_or("");
+        format!("{}/{}/{fixed}", self.publisher, self.program)
+    }
+}
+
+/// A version as Windows keeps it, such as 1.2.3.4. Missing parts are 0.
+fn numbers(version: &str) -> Option<[u32; 4]> {
+    let mut numbers = [0; 4];
+    for (at, part) in version.split('.').enumerate() {
+        *numbers.get_mut(at)? = part.parse().ok()?;
+    }
+    Some(numbers)
+}
+
+/// Community signatures. Plain data: it is only ever compared against. What later versions add to the
+/// list is passed over, so that this one can go on using the rest.
 #[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Index {
     pub entries: Vec<Signature>,
     #[serde(default = "shipped_explanations")]
     pub explained: Vec<Explanation>,
+    #[serde(default = "shipped_problems")]
+    pub problems: Vec<Problem>,
 }
 
 /// For a list from before there were any, such as a tray of an earlier version sends.
 fn shipped_explanations() -> Vec<Explanation> {
     Index::shipped().explained
+}
+
+fn shipped_problems() -> Vec<Problem> {
+    Index::shipped().problems
 }
 
 #[derive(Debug)]
@@ -84,6 +162,9 @@ pub fn parse_index(bytes: &[u8]) -> Result<Index, IndexError> {
     if !index.explained.iter().all(Explanation::is_valid) {
         return Err(IndexError::Invalid("bad explanation".into()));
     }
+    if !index.problems.iter().all(Problem::is_valid) {
+        return Err(IndexError::Invalid("bad problem".into()));
+    }
     Ok(index)
 }
 
@@ -103,6 +184,16 @@ impl Index {
             .filter(|e| e.files.iter().any(|f| written.contains(&name(f))))
             .cloned()
             .collect()
+    }
+
+    /// Whether anything about this program is listed as a problem, in any version.
+    pub fn is_listed(&self, app: &AppKey) -> bool {
+        self.problems.iter().any(|p| p.is_of(app))
+    }
+
+    /// The problem this version of the program is known to have.
+    pub fn problem(&self, app: &AppKey, version: Option<&str>) -> Option<&Problem> {
+        self.problems.iter().find(|p| p.is_of(app) && p.affects(version))
     }
 
     pub fn community(&self, app: &AppKey) -> Option<Community> {
@@ -160,8 +251,63 @@ mod tests {
         assert!(parse_index(&vec![b' '; 5_000_001]).is_err());
     }
     #[test]
-    fn rejects_unknown_field() {
-        assert!(parse_index(br#"{"entries":[],"run":"x"}"#).is_err());
+    fn what_a_later_version_adds_to_the_list_does_not_spoil_the_rest() {
+        let text = format!(r#"{{"entries":[{}],"later":[{{"x":1}}]}}"#, entry(10));
+        assert_eq!(parse_index(text.as_bytes()).unwrap().entries.len(), 1);
+    }
+    fn problem(more: &str) -> Index {
+        let text = format!(
+            r#"{{"entries":[],"problems":[{{"name":"Steam","publisher":"Valve","program":"steam.exe",
+            "measured":"1",{more}"what":"Its log.","later":1,"link":"{LINKS}docs/x.md"}}]}}"#
+        );
+        parse_index(text.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn without_a_fix_every_version_has_the_problem() {
+        let index = problem("");
+        let valve = app(Some("Valve"));
+        assert!(index.is_listed(&valve));
+        assert!(index.problem(&valve, Some("9.9")).is_some());
+        assert!(index.problem(&valve, None).is_some());
+        for other in [app(None), app(Some("Other"))] {
+            assert!(!index.is_listed(&other) && index.problem(&other, Some("1")).is_none());
+        }
+    }
+    #[test]
+    fn only_versions_before_the_fix_have_the_problem() {
+        let index = problem(r#""since":"1.2","fixed_in":"1.10.0.5","#);
+        let has = |version| index.problem(&app(Some("Valve")), version).is_some();
+        for version in ["1.2.0.0", "1.9.9.9", "1.10.0.4"] {
+            assert!(has(Some(version)), "{version}");
+        }
+        for version in ["1.1.9.9", "1.10.0.5", "1.10.1", "2.0.0.0", "x", "1.2.3.4.5"] {
+            assert!(!has(Some(version)), "{version}");
+        }
+        assert!(!has(None));
+    }
+    #[test]
+    fn a_problem_has_to_be_plain_and_link_to_this_project() {
+        let good = format!(
+            r#"{{"entries":[],"problems":[{{"name":"n","publisher":"p","program":"a.exe","measured":"1",
+            "fixed_in":"1.2","what":"w","link":"{LINKS}docs/x.md"}}]}}"#
+        );
+        assert!(parse_index(good.as_bytes()).is_ok());
+        for (from, to) in [
+            (LINKS, "https://example.com/"),
+            (r#""1.2""#, r#""soon""#),
+            (r#""w""#, r#""a\nb""#),
+        ] {
+            assert!(parse_index(good.replace(from, to).as_bytes()).is_err(), "{to}");
+        }
+    }
+    #[test]
+    fn both_lists_explain_the_same() {
+        let earlier = parse_index(include_bytes!("../../../index/v2.json")).unwrap();
+        assert_eq!(earlier.explained, Index::shipped().explained);
+        // An earlier list says nothing about problems, so the shipped ones stay.
+        assert_eq!(earlier.problems, Index::shipped().problems);
+        assert!(!earlier.problems.is_empty());
     }
     #[test]
     fn rejects_truncated() {

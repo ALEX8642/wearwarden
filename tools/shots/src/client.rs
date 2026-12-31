@@ -4,8 +4,8 @@ use std::{
 };
 use wearwarden_core::{
     engine::Alert,
-    index::Explanation,
-    protocol::{Request, Response, Status},
+    index::{Explanation, Index},
+    protocol::{Notice, Request, Response, Status},
     report::Working,
     sample::AppKey,
     window::Rewrite,
@@ -66,7 +66,18 @@ pub fn alert(signed: bool) -> Alert {
             })
             .into_iter()
             .collect(),
+        fixed_in: None,
         a_day: Some(6_900_000_000),
+    }
+}
+
+pub fn notice(fixed_in: Option<&str>) -> Notice {
+    let mut problem = Index::shipped().problems.remove(0);
+    problem.fixed_in = fixed_in.map(Into::into);
+    Notice {
+        problem,
+        version: Some("2.4.0.0".into()),
+        new: true,
     }
 }
 
@@ -86,6 +97,7 @@ pub fn ask(request: &Request) -> io::Result<Response> {
             errors: Vec::new(),
             debug_log: None,
             nearest: None,
+            notices: Vec::new(),
         }),
         Request::ShareText(_) => Response::Text(Some(
             "program: overlay.exe\npublisher: Example Corporation\nversion: 4.2\ntypical_day: 1 GB\n\

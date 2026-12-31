@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+- If a program on the [list of known heavy writers](docs/known-heavy-writers.md) runs on your PC, WearWarden tells you
+  once: what it does and what you can do. Once a version that solves the problem is listed, it tells you to update,
+  unless you already have. The check happens on your PC.
+
 ## 0.5.2 (alpha)
 - Reporting an alert on GitHub also snoozes it for a week, so it needs no second answer.
 - The report starts with two questions for you to answer, and its title names the program.

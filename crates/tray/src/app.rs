@@ -16,7 +16,7 @@ use wearwarden_core::{
     engine::Alert,
     logo,
     present::{status_text, tray_state, TrayState},
-    protocol::{Request, Response, Status},
+    protocol::{Notice, Request, Response, Status},
     recorder,
     rules::Sensitivity,
     sample::AppKey,
@@ -224,6 +224,7 @@ pub fn run() {
     let mut debug_until: Option<Instant> = None;
     let mut misses = 0u32;
     let mut shown = (TrayState::Watching, String::new());
+    let mut notices: Vec<Notice> = Vec::new();
     unsafe { SetTimer(ptr::null_mut(), 0, 200, None) };
     let mut message: MSG = unsafe { mem::zeroed() };
     while unsafe { GetMessageW(&mut message, ptr::null_mut(), 0, 0) } > 0 {
@@ -273,7 +274,16 @@ pub fn run() {
                 }
             }
             list_excluded(&excluded, &mut excluded_items);
-            open_alerts.set_text(format!("Alerts ({})", found.len()));
+            // Not an alert, so the icon stays as it is.
+            notices = status.map(|s| s.notices).unwrap_or_default();
+            for new in notices.iter().filter(|n| n.new) {
+                notify(&wearwarden_core::present::notice_sentence(new));
+                ask(Request::Told {
+                    id: new.problem.id(),
+                    read: false,
+                });
+            }
+            open_alerts.set_text(format!("Alerts ({})", found.len() + notices.len()));
             let new: Vec<_> = found.iter().filter(|a| announced.insert(a.id)).collect();
             // After a restart, all that is still unanswered comes at once.
             match new[..] {
@@ -293,7 +303,7 @@ pub fn run() {
             }
         } else if id == open_alerts.id() {
             let found = alerts();
-            if found.is_empty() {
+            if found.is_empty() && notices.is_empty() {
                 dialog::info("No alerts", "Nothing has been writing more than it should.");
             }
             for alert in &found {
@@ -303,6 +313,13 @@ pub fn run() {
                         settings::save(&s);
                         ask(s.exclusions());
                     }
+                });
+            }
+            for notice in notices.drain(..) {
+                dialog::notice(&notice);
+                ask(Request::Told {
+                    id: notice.problem.id(),
+                    read: true,
                 });
             }
             polled = None;
