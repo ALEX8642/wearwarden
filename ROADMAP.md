@@ -61,14 +61,16 @@ The number goes up with every release from here on; the four alphas before it al
 - [x] The tray survives an update the service installs by itself.
 - [x] Update signing key in place, and one automatic update tested from start to finish.
 
+## 0.5.0
+- [x] Compared with the closest similar tools; the results are in the README. None caught the slow cases, stayed quiet on
+  normal use and was as light, so WearWarden goes on.
+- [x] Short bursts that come back on most days are reported.
+- [x] One unusual day below 50 GB is not; a second within a week is.
+
 ## Next
-1. Compare WearWarden with the closest similar tools: slow rewriting, a fast runaway and a big normal download.
-   If another one catches the slow case, stays quiet on the download and is as light, consider retiring this app in its favour.
-   The list of known heavy writers stays either way.
-2. If it stays: a README section on which tool suits which goal, and where the others are the better pick.
-3. To decide: a warning when all programs together write enough to matter, though none stands out.
-4. A winget package.
-5. "Share a summary", and a question after the first week.
+1. To decide: a warning when all programs together write enough to matter, though none stands out.
+2. A winget package.
+3. "Share a summary", and a question after the first week.
 
 ## 7. Beta
 A tagged release with the installer and its `.sig`, code-signed if SignPath accepts the project.

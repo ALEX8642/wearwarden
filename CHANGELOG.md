@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0 (alpha)
+WearWarden looks for writing that lasts or comes back. Both changes follow from that.
+- New: a program that rewrites the same files in short bursts, at least 5 GB a day on 5 of the last 7 days, gets an
+  alert. WearWarden cannot tell whether that is waste or work the program has to do, and the alert says so.
+- "Writes far more than usual" waits for a second such day within a week, so one large job stays quiet. More than 50 GB in
+  a day is still reported at once.
+- Deleting the history removes everything except your settings.
+
 ## 0.4.0 (alpha)
 - Alerts about how much a program wrote list the folders most of it went to, and the file that stands out in each.
 - The app says when a new version is out, and the tray menu links to it. Earlier versions looked for full releases only,

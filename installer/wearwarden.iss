@@ -1,5 +1,5 @@
 ; Build: cargo build --release, then ISCC installer\wearwarden.iss
-#define Version "0.4.0"
+#define Version "0.5.0"
 
 [Setup]
 AppId={{6B0C2F1E-6C3A-4C1B-9A52-7D0D2B5E9A41}
