@@ -481,6 +481,14 @@ pub fn status_text(service: Option<&Status>, tray_errors: &[Entry]) -> (String, 
                 };
                 text.push(format!("{mark}  {}", what(&part.name)));
             }
+            if s.parts.iter().any(|p| p.name == "trace" && !p.ok) {
+                text.push(
+                    "\nWindows is not passing on enough of what programs write, so something may be missed. \
+                     Another program that records what the PC does can cause this. Restarting the PC may help. \
+                     WearWarden keeps trying."
+                        .into(),
+                );
+            }
             text.push(format!("\nService version {}", s.version));
         }
         None => text.push("Nothing is being watched until it runs again.".into()),
@@ -636,6 +644,7 @@ mod tests {
         assert!(text.contains("\u{2713}  Answering this app"), "{text}");
         assert!(text.contains("Not working:  Watching what programs"), "{text}");
         assert!(text.contains("trace (error 5), 3 times"));
+        assert!(text.contains("Restarting the PC may help"), "{text}");
         let (heading, _, well) = status_text(None, &[]);
         assert!(heading.contains("not answering") && !well);
     }
