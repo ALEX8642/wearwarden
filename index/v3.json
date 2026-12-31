@@ -39,6 +39,15 @@
       "what": "It collects usage data for Intel and rewrites its databases about 80 times over each day: 11.5 GB in a day on one laptop.",
       "fix": "It is optional. Uninstall \"Intel(R) Computing Improvement Program\" in Windows Settings, under Installed apps. Drivers do not need it.",
       "link": "https://github.com/ALEX8642/wearwarden/blob/main/docs/known-heavy-writers.md"
+    },
+    {
+      "name": "Filen",
+      "publisher": "Filen Cloud Dienste UG (haftungsbeschränkt)",
+      "program": "filen.exe",
+      "measured": "3.0.55",
+      "what": "About once a minute it saves its whole list of synced files again, even if nothing changed. The more files you sync, the more it writes: more than 80 GB in 2 days for one user.",
+      "fix": "Pause syncs of folders that rarely change, and resume them when you need them. Filen has no setting for this, and plans to solve it in its next desktop app.",
+      "link": "https://github.com/ALEX8642/wearwarden/blob/main/docs/known-heavy-writers.md"
     }
   ]
 }

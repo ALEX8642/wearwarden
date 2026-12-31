@@ -6,7 +6,7 @@ user say so. None of it is a verdict on the company.
 | Program | What it does | Status | Fixed in |
 |---|---|---|---|
 | [Intel Computing Improvement Program](#intel-computing-improvement-program-2411261) | Rewrites its databases about 80 times over each day | Confirmed and [reported to Intel](https://github.com/ALEX8642/wearwarden/issues/29), no answer yet | |
-| [Filen](#filen), cloud sync | About 5 GB an hour for one user | [Reported by a user](https://github.com/ALEX8642/wearwarden/issues/25), who says Filen is working on a fix | |
+| [Filen](#filen-3055), cloud sync | Saves its whole list of files again every minute; more than 80 GB in 2 days for one user | [Reported by a user](https://github.com/ALEX8642/wearwarden/issues/25) and confirmed by Filen, which plans to solve it in its next desktop app | |
 | [Firefox](#firefox-162002) | Saves your open tabs every 15 seconds | By design, and there is a setting | |
 
 Found another one? [Open an issue](https://github.com/ALEX8642/wearwarden/issues/new), or use "Send a report" in a WearWarden alert, which needs no account.
@@ -22,8 +22,8 @@ Found another one? [Open an issue](https://github.com/ALEX8642/wearwarden/issues
 - "Fixed" means that someone measured the new version, not only that a fix was announced. Fixed programs stay on the page,
   marked with the version that fixed them.
 - From the version after 0.5.2, WearWarden tells you once if a program with a confirmed problem runs on your PC, and again
-  when a version that fixes it is listed. That list is [`index/v3.json`](../index/v3.json). Programs that are only reported
-  by a user, or that are made this way, are not in it as problems.
+  when a version that fixes it is listed. That list is [`index/v3.json`](../index/v3.json). A problem counts as
+  confirmed when we measured it or the maker confirmed it. Programs that are made this way are not in it as problems.
 
 ## Each entry
 Program, publisher and exact version; file written, its size, amount written and over how long;
@@ -91,15 +91,28 @@ virtual machine it flagged the program on 2026-12-29, after 22 hours of data: 2.
 - 2026-12-26: measured on the laptop
 - 2026-12-28: confirmed in the virtual machine, and reported to Intel
 
-### Filen
-Status: **reported by a user**, 2026-12-31. [Issue #25](https://github.com/ALEX8642/wearwarden/issues/25). We have not measured it.
+### Filen 3.0.55
+Status: **confirmed by Filen**, 2026-12-31. [Issue #25](https://github.com/ALEX8642/wearwarden/issues/25). The amounts are from
+the user who found it; we have not measured them.
 
-Filen is a cloud sync and backup program. A WearWarden user saw it write more than 80 GB in 2 days, about 5 GB an hour,
-with a great many small files being synced. They write that Filen's support confirmed the cause, rewriting database files every
-minute while checking for changes, and is working on a fix. Which version and which files is still open.
+Filen is a cloud sync and backup program. A WearWarden user with a great many small files in it saw it write more than
+80 GB in 2 days, about 5 GB an hour, and asked Filen about it.
+
+- **Cause:** the app keeps a record of everything it has synced. About once a minute it scans the synced folders, in case
+  Windows did not report a change, and then saves the whole record again, even if nothing is different. This is what
+  Filen's support told the user, and it fits
+  [the code](https://github.com/FilenCloudDienste/filen-sync/blob/main/src/lib/state.ts), which is public: each save writes a complete new
+  copy to a temporary file with a random name, then puts it in place of the old one.
+- **Who is affected:** the more files and folders you sync, the more it writes each time.
+- **Where the files are:** `%APPDATA%\@filen\desktop\sync\state\v2`
+- **What you can do:** there is no setting for it. Filen suggests pausing syncs of folders that rarely change, and resuming them
+  when you need them. A paused sync does not pick up changes.
+- **Fix:** not in the current app, says Filen. It is working on a new desktop app that keeps the record in a database, and
+  expects that to write only what changed. There is no date yet; Filen will announce it on [its blog](https://filen.io/hub).
 
 **History**
 - 2026-12-31: reported by a user, who had already told Filen
+- 2026-12-31: Filen's answer, passed on by the user: the cause is known, and the next desktop app is meant to solve it
 
 ### Firefox 162.0.2
 Status: **by design**, and there is a setting. Test only: one virtual machine, 2026-12-28.
