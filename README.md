@@ -46,11 +46,39 @@ Several other Windows tools watch SSD writes, and one of them may suit you bette
 WearWarden's weak spots: it needs at least 6 hours to notice rewriting, or 5 days if it comes in short bursts, has no charts or drive health, and cannot stop a
 program.
 
-**This table comes from reading their documentation, and for the first three some of their code, on 2026-12-29.** A side by side test of
-those three and WearWarden started that day: slow rewriting, a fast runaway, a big normal download, and what each tool uses
-itself. The results will go here, whoever comes out ahead. If another tool catches the slow case, stays quiet on the
-download and is as light, I'll consider retiring WearWarden and pointing to that one instead. The
-[list of known heavy writers](docs/known-heavy-writers.md) stays either way.
+### Side by side
+
+From 2026-12-29 to 31 I ran the first three and WearWarden 0.3.0 together on one Windows 11 virtual machine, each with its
+default settings, next to programs that write in a known way. Shown is how long each took to alert.
+
+| | WearWarden 0.3.0 | SSDGuard 1.7.0 | DiskActivityMonitor 1.4.26 | SSD Guardian 0.1.4 |
+|---|---|---|---|---|
+| Rewrites a small file, 450 MB an hour | 4.5 hours | 15 minutes | not in 25 hours | not in 25 hours |
+| Rewrites a small file, 100 MB an hour | 19 hours | 15 minutes | not in 25 hours | not in 25 hours |
+| Rewrites a small file once, 24 GB in 40 minutes | no alert, on purpose | under a minute | 9 minutes | no alert |
+| Normal download, 6 GB | quiet | quiet | alert | quiet |
+| Unpacking that download | quiet | 6 alerts | alert | quiet |
+| Processor time per hour | 6 seconds | 77 seconds | 35 seconds | 5 seconds |
+| Memory of its own | 16 MB | 53 MB | 127 MB | 30 MB |
+| Written to disk per hour | 0.5 MB | 0.4 MB | 19 MB | almost nothing |
+
+**Why WearWarden ignores the 24 GB burst, and will go on doing so.** It looks for patterns that last. One such burst uses
+about 0.004% of a typical 1 TB drive's rated life, and from outside it looks the same as work a program has to do now
+and then, such as rebuilding its database. An alert would mostly be a false alarm. If it goes on past 50 GB in a day you
+hear about it, and from the next version also if it comes back on most days. If you want to know about every burst, SSDGuard was the fastest.
+
+Read this with care:
+- It is one test on one virtual machine, by the maker of one of the tools. A virtual disk may affect some of them. I do not know why SSD
+  Guardian stayed quiet.
+- The other tools do things this did not test, such as charts, drive health and stopping a program.
+- For SSDGuard I counted the alerts in its own history. I could not confirm that each one appeared on screen.
+- "Alert" for the download means that the tool did what it says it does: it reports heavy writing of any kind.
+
+None of them caught the slow cases, stayed quiet on normal use and was as light, so WearWarden goes on. If one does, I'll
+consider retiring it and pointing to that one instead. The [list of known heavy writers](docs/known-heavy-writers.md)
+stays either way.
+
+The first table comes from reading their documentation, and for the first three some of their code, on 2026-12-29.
 
 Made one of these and something here is wrong or unfair? Please [say so](https://github.com/ALEX8642/wearwarden/issues).
 
