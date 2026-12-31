@@ -81,7 +81,7 @@ pub fn ask(request: &Request) -> io::Result<Response> {
     Ok(match request {
         Request::GetAlerts => Response::Alerts(vec![alert(true)]),
         Request::GetStatus => Response::Status(Status {
-            version: "0.5.1".into(),
+            version: "0.5.2".into(),
             parts: ["trace", "pipe"].map(part).to_vec(),
             errors: Vec::new(),
             debug_log: None,

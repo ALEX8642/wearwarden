@@ -6,7 +6,9 @@ use crate::{
 use std::{mem, ptr};
 use wearwarden_core::{
     engine::Alert,
-    present::{alert_text, is_about_volume, share_body, share_url, size, SHARE_WARNING},
+    present::{
+        alert_text, expected_text, is_about_volume, share_body, share_title, share_url, size, SHARE_WARNING,
+    },
     protocol::{Request, Response},
 };
 use windows_sys::Win32::{
@@ -159,17 +161,8 @@ pub fn confirm(heading: &str, text: &str, yes: &str, no: &str) -> bool {
 /// Show one alert and act on the choice.
 pub fn alert(alert: &Alert, ask: impl Fn(Request) -> Option<Response>, exclude: impl FnOnce()) {
     let text = alert_text(alert);
-    let mut buttons = vec![
-        (
-            EXPECTED,
-            if is_about_volume(alert) {
-                "This is expected\nStay quiet unless it writes three times as much"
-            } else {
-                "This is expected\nStay quiet unless it is other files, or three times as much"
-            },
-        ),
-        (SNOOZE, "Snooze for a week"),
-    ];
+    let expected = expected_text(alert);
+    let mut buttons: Vec<(i32, &str)> = vec![(EXPECTED, &expected), (SNOOZE, "Snooze for a week")];
     if !alert.known.is_empty() {
         buttons.push((MORE, "Read more\nOpens the measurements on GitHub"));
     }
@@ -183,7 +176,7 @@ pub fn alert(alert: &Alert, ask: impl Fn(Request) -> Option<Response>, exclude: 
         }
         buttons.push((
             SHARE,
-            "Share with other users\u{2026}\nShows exactly what would be sent first",
+            "Report on GitHub\u{2026}\nShows the report first. Opening GitHub also snoozes this for a week",
         ));
     }
     let footer = alert.drive_total.map_or(String::new(), |total| {
@@ -251,14 +244,21 @@ fn share(alert: &Alert, ask: impl Fn(Request) -> Option<Response>) {
         "Open GitHub",
         "Cancel",
     ) {
-        open(&share_url(&text));
+        if open(&share_url(&share_title(alert), &text)) {
+            answer(Request::Snooze(alert.id), ask);
+        } else {
+            info(
+                "GitHub could not be opened",
+                "Windows found no browser to open it with. The alert is still there.",
+            );
+        }
     }
 }
 
-/// Open a link or folder with whatever Windows uses for it.
-pub fn open(target: &str) {
+/// Open a link or folder with whatever Windows uses for it. Whether that worked.
+pub fn open(target: &str) -> bool {
     let (verb, target) = (wide("open"), wide(target));
-    unsafe {
+    let result = unsafe {
         ShellExecuteW(
             ptr::null_mut(),
             verb.as_ptr(),
@@ -268,4 +268,6 @@ pub fn open(target: &str) {
             1,
         )
     };
+    // Up to 32 is an error.
+    result as usize > 32
 }

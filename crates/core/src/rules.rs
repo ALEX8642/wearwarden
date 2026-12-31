@@ -6,6 +6,8 @@ use std::{
 const GB: u64 = 1_000_000_000;
 const HISTORY_DAYS: usize = 7;
 const DAILY_CAP: u64 = 50 * GB;
+/// How far over what the user expected is worth saying again.
+pub const REALERT_MULTIPLE: u64 = 3;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Sensitivity {

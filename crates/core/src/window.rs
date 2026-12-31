@@ -1,5 +1,5 @@
 //! What each program rewrote in the last 24 hours the PC was awake.
-use crate::{meter::Rewritten, sample::AppKey};
+use crate::{meter::Rewritten, rules::REALERT_MULTIPLE, sample::AppKey};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -14,8 +14,6 @@ const OTHERS: &str = "(other files)";
 /// With more than this, what is expected is remembered by folder, or for the whole program.
 const MOST_PATTERNS: usize = 20;
 const ANY_FILE: &str = "*";
-/// How far over what the user expected is worth saying again.
-const REALERT_MULTIPLE: u64 = 3;
 /// Less than this over the whole window is not kept across restarts.
 const WORTH_KEEPING: u64 = 10_000_000;
 

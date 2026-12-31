@@ -123,7 +123,9 @@ pub fn show() {
     drop(form);
     match chosen {
         REPORT => report_window::show(),
-        GITHUB => dialog::open(PAGE),
+        GITHUB => {
+            dialog::open(PAGE);
+        }
         _ => {}
     }
 }
