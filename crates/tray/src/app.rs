@@ -101,6 +101,22 @@ pub fn show_status() {
     }
 }
 
+/// Says where to find WearWarden, as nothing else shows that it runs.
+pub fn show_running(first: bool) {
+    let heading = if first {
+        "WearWarden is now watching your drives"
+    } else {
+        "WearWarden is already running"
+    };
+    let text = "It works in the background and shows a notification if a program keeps writing more than it \
+                should. That can take a day or longer.\n\n\
+                To see what it has counted, click the shield in the notification area, next to the clock. It \
+                can be behind the small arrow there.";
+    if dialog::confirm(heading, text, "Show top writers", "Close") {
+        show_top();
+    }
+}
+
 /// Asked once, and No is the default.
 pub fn ask_about_reports(shared: &Mutex<settings::Settings>) {
     let Ok(mut s) = shared.lock() else { return };
@@ -190,6 +206,9 @@ pub fn run() {
         .build()
         .expect("tray icon");
 
+    if choices.auto_reports.is_none() {
+        show_running(true);
+    }
     ask_about_reports(&shared);
     auto_reports.set_checked(shared.lock().is_ok_and(|s| s.auto_reports == Some(true)));
 

@@ -3,7 +3,7 @@ use crate::form::{shield, wide};
 use std::{mem, ptr};
 use wearwarden_core::{
     engine::Alert,
-    present::{alert_text, is_about_volume, share_url, size, SHARE_WARNING},
+    present::{alert_text, is_about_volume, share_body, share_url, size, SHARE_WARNING},
     protocol::{Request, Response},
 };
 use windows_sys::Win32::{
@@ -203,7 +203,7 @@ pub fn alert(alert: &Alert, ask: impl Fn(Request) -> Option<Response>, exclude: 
     match choice {
         EXPECTED => answer(Request::Expected(alert.id), ask),
         SNOOZE => answer(Request::Snooze(alert.id), ask),
-        SHARE => share(alert.id, ask),
+        SHARE => share(alert, ask),
         MORE => {
             if let Some(known) = alert.known.first() {
                 open(&known.link);
@@ -227,18 +227,18 @@ fn answer(request: Request, ask: impl Fn(Request) -> Option<Response>) {
     }
 }
 
-fn share(id: u64, ask: impl Fn(Request) -> Option<Response>) {
-    let Some(Response::Text(Some(text))) = ask(Request::ShareText(id)) else {
+fn share(alert: &Alert, ask: impl Fn(Request) -> Option<Response>) {
+    let Some(Response::Text(Some(text))) = ask(Request::ShareText(alert.id)) else {
         info(
             "This alert cannot be shared",
             "It is no longer open, or its program is not signed.",
         );
         return;
     };
-    let all = format!("{text}\n\n{SHARE_WARNING}");
+    let text = share_body(&text, env!("CARGO_PKG_VERSION"), alert);
     if confirm(
         "This is everything that will be sent",
-        &all,
+        &format!("{text}\n\n{SHARE_WARNING}"),
         "Open GitHub",
         "Cancel",
     ) {

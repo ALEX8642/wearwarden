@@ -2,8 +2,38 @@
 use std::{path::PathBuf, time::SystemTime};
 use windows_sys::{
     Wdk::System::SystemServices::RtlGetVersion,
-    Win32::System::{Services::*, SystemInformation::OSVERSIONINFOW},
+    Win32::{
+        Foundation::{CloseHandle, HANDLE, WAIT_TIMEOUT},
+        System::{
+            Services::*,
+            SystemInformation::OSVERSIONINFOW,
+            Threading::{CreateMutexW, WaitForSingleObject},
+        },
+    },
 };
+
+/// Tells a tray that it takes over from one that is about to end.
+pub const UPDATED: &str = "--updated";
+
+pub struct Only(HANDLE);
+
+impl Drop for Only {
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// `None` if this user already has a tray on this desktop.
+pub fn only_one(updated: bool) -> Option<Only> {
+    let name: Vec<u16> = r"Local\WearWarden.Tray".encode_utf16().chain([0]).collect();
+    unsafe {
+        let only = Only(CreateMutexW(std::ptr::null(), 0, name.as_ptr()));
+        let patience = if updated { 30_000 } else { 0 };
+        // Two icons are better than none, so anything but a clear answer counts as the only one.
+        let taken = !only.0.is_null() && WaitForSingleObject(only.0, patience) == WAIT_TIMEOUT;
+        (!taken || updated).then_some(only)
+    }
+}
 
 pub fn windows_build() -> u32 {
     let mut info: OSVERSIONINFOW = unsafe { std::mem::zeroed() };
@@ -50,6 +80,6 @@ impl Installed {
             return false;
         };
         let now = std::fs::metadata(path).and_then(|m| m.modified());
-        now.is_ok_and(|now| now != *before) && std::process::Command::new(path).spawn().is_ok()
+        now.is_ok_and(|now| now != *before) && std::process::Command::new(path).arg(UPDATED).spawn().is_ok()
     }
 }

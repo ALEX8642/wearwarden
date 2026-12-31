@@ -2,6 +2,8 @@
 use crate::engine::Alert;
 use crate::{
     diag::Entry,
+    paths::known_folders,
+    places::Place,
     protocol::Status,
     rules::{REWRITING_HOURS, REWRITING_TOTAL},
     wear::{share_a_year, wear, Wear},
@@ -9,7 +11,8 @@ use crate::{
 
 const ISSUES: &str = "https://github.com/ALEX8642/wearwarden/issues/new?title=Signature&body=";
 
-pub const SHARE_WARNING: &str = "Submitting on GitHub is public and linked to your account.";
+pub const SHARE_WARNING: &str =
+    "Submitting on GitHub is public and linked to your account. You can change the text there first.";
 
 pub fn size(bytes: u64) -> String {
     let (unit, scale) = match bytes {
@@ -86,6 +89,15 @@ fn verdict(alert: &Alert, a_day: u64) -> String {
         text += "\nIt is still wasted, so it is worth reporting to whoever makes the program.";
     }
     text + "\n"
+}
+
+/// The file that got most of what went to a folder, if one did.
+fn mostly(place: &Place) -> String {
+    if place.file_written > place.written / 2 {
+        format!(", mostly {}", place.file)
+    } else {
+        String::new()
+    }
 }
 
 /// What to do about rewriting when no way to stop it is known.
@@ -169,11 +181,7 @@ pub fn alert_text(alert: &Alert) -> AlertText {
         body.push("\nWhere most of it went:".into());
     }
     for p in &alert.places {
-        let mostly = if p.file_written > p.written / 2 {
-            format!(", mostly {}", p.file)
-        } else {
-            String::new()
-        };
+        let mostly = mostly(p);
         body.push(format!("  \u{2022}  {}: {}{mostly}", p.folder, size(p.written)));
     }
     for known in &alert.known {
@@ -198,6 +206,62 @@ pub fn alert_text(alert: &Alert) -> AlertText {
         heading,
         body: body.join("\n"),
         paths: paths.join("\n"),
+    }
+}
+
+/// Windows may cut off a longer one.
+const LONGEST_LINK: usize = 2_000;
+
+/// `text` from the service and which WearWarden it is, and the files and folders of the alert: without
+/// them nobody can tell what a program was writing. The user's folder goes by its general name.
+pub fn share_body(text: &str, version: &str, alert: &Alert) -> String {
+    let mut body = format!("{text}\n\nWearWarden {version}");
+    let files = alert.rewrites.iter().map(|r| {
+        format!(
+            "{}: {} into the same {}",
+            short_path(&r.path),
+            size(r.written),
+            size(r.size)
+        )
+    });
+    let folders = alert.places.iter().map(|p| {
+        let mostly = mostly(p);
+        format!("{}: {}{mostly}", short_path(&p.folder), size(p.written))
+    });
+    let mut left_out = 0;
+    let more = |n: usize| format!("\nand {n} more");
+    for (n, line) in files.chain(folders).enumerate() {
+        let start = if n == left_out {
+            "\n\nFiles and folders:\n"
+        } else {
+            "\n"
+        };
+        // Always leaves room to say how many are missing.
+        if share_url(&format!("{body}{start}{line}{}", more(usize::MAX))).len() <= LONGEST_LINK {
+            body += &format!("{start}{line}");
+        } else {
+            left_out += 1;
+        }
+    }
+    if left_out > 0 {
+        body += &more(left_out);
+    }
+    body
+}
+
+/// The path with `%LOCALAPPDATA%` and the like in place of folders that hold a user name.
+fn short_path(path: &str) -> String {
+    let start = |folder: &str| {
+        path.get(..folder.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(folder))
+    };
+    let known = known_folders(path)
+        .into_iter()
+        .filter(|(folder, _)| start(folder) && path[folder.len()..].starts_with('\\'))
+        .max_by_key(|(folder, _)| folder.len());
+    match known {
+        Some((folder, token)) => format!("{token}{}", &path[folder.len()..]),
+        None => path.into(),
     }
 }
 
@@ -433,7 +497,7 @@ mod tests {
         let (heading, _, well) = status_text(None, &[]);
         assert!(heading.contains("not answering") && !well);
     }
-    use crate::{engine::Alert, places::Place, rules::Reason, sample::AppKey, window::Rewrite};
+    use crate::{engine::Alert, rules::Reason, sample::AppKey, window::Rewrite};
 
     fn alert(rewrites: Vec<Rewrite>) -> Alert {
         Alert {
@@ -716,6 +780,50 @@ mod tests {
         assert!(tip.contains("1.2 of 2 GB, 4 of 6 hours"), "{tip}");
         // Windows cuts it off after this.
         assert!(tip.encode_utf16().count() < 128, "{tip}");
+    }
+    #[test]
+    fn a_shared_alert_names_its_files_but_not_the_user() {
+        let mut a = alert(vec![Rewrite {
+            path: r"C:\Users\jsmith\AppData\Local\Acme\Default\History".into(),
+            ..rewrite()
+        }]);
+        let mut place = Place::new(r"C:\Users\jsmith\AppData\Local\Acme\Cache\data_1", 20_000_000_000);
+        place.written = 25_000_000_000;
+        a.places = vec![place];
+        let with = share_body("{}", "9.8.7", &a);
+        assert!(with.starts_with("{}\n\nWearWarden 9.8.7\n"), "{with}");
+        assert!(
+            with.contains(r"%LOCALAPPDATA%\Acme\Default\History: 30 GB into the same 40 MB"),
+            "{with}"
+        );
+        assert!(
+            with.contains(r"%LOCALAPPDATA%\Acme\Cache\: 25 GB, mostly data_1"),
+            "{with}"
+        );
+        assert!(!with.contains("jsmith"), "{with}");
+    }
+    #[test]
+    fn a_shared_alert_fits_in_a_link() {
+        let name = "\u{e9}".repeat(150);
+        let mut a = alert(vec![]);
+        for n in 0..50 {
+            a.rewrites.push(Rewrite {
+                path: format!(r"C:\ProgramData\{n}\{name}"),
+                ..rewrite()
+            });
+        }
+        a.rewrites.push(rewrite());
+        let with = share_body("{}", "1.0.0", &a);
+        assert!(share_url(&with).len() <= LONGEST_LINK);
+        assert!(with.contains("x.json"), "a short one still fits: {with}");
+        assert!(with.contains("more"), "says that some are missing: {with}");
+    }
+    #[test]
+    fn an_alert_without_files_has_no_list_of_them() {
+        assert_eq!(
+            share_body("{}", "1.0.0", &alert(vec![])),
+            "{}\n\nWearWarden 1.0.0"
+        );
     }
     #[test]
     fn share_url_contains_only_the_shown_text() {

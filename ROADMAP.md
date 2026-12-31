@@ -61,7 +61,7 @@ The number goes up with every release from here on; the four alphas before it al
 - [x] The tray survives an update the service installs by itself.
 - [x] Update signing key in place, and one automatic update tested from start to finish.
 
-## 0.5.0
+## 0.5.1
 - [x] Compared with the closest similar tools; the results are in the README. None caught the slow cases, stayed quiet on
   normal use and was as light, so WearWarden goes on.
 - [x] Short bursts that come back on most days are reported.

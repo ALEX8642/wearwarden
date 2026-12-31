@@ -31,6 +31,10 @@ fn main() {
     let _ = std::fs::create_dir_all(settings::folder());
     recorder::start(&settings::folder(), false);
     recorder::install_panic_hook();
+    // Held until this program ends.
+    let Some(_only) = system::only_one(std::env::args().any(|a| a == system::UPDATED)) else {
+        return app::show_running(false);
+    };
     app::run();
 }
 
