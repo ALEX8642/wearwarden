@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+- If Windows drops most of what programs write for several minutes, the tray icon and Status say that WearWarden is not
+  watching. Before, they said that all was well.
+
 ## 0.6.0 (alpha)
 - If a program on the [list of known heavy writers](docs/known-heavy-writers.md) runs on your PC, WearWarden tells you
   once: what it does and what you can do. Once a version that solves the problem is listed, it tells you to update,

@@ -26,6 +26,7 @@ use wearwarden_core::{
     meter::{Drained, Meter, Program},
     paths::dos_path,
     recorder,
+    sight::Sight,
     tracefilter::WriteFilter,
 };
 use windows_sys::Win32::{
@@ -395,8 +396,10 @@ impl Watch {
     /// Keep watching. Returns only if `power` closes, when the service is ending.
     pub fn run(&self, power: &Receiver<Power>) {
         let mut namer = Namer::default();
+        // Kept from one trace to the next: a new one can be as blind as the last.
+        let mut sight = Sight::default();
         loop {
-            match self.session(power, &mut namer) {
+            match self.session(power, &mut namer, &mut sight) {
                 Ok(true) => {}
                 Ok(false) => return,
                 Err(()) => {
@@ -442,7 +445,7 @@ impl Watch {
     }
 
     /// One trace, until it should be started again. `false` when the service is ending.
-    fn session(&self, power: &Receiver<Power>, namer: &mut Namer) -> Result<bool, ()> {
+    fn session(&self, power: &Receiver<Power>, namer: &mut Namer, sight: &mut Sight) -> Result<bool, ()> {
         handles::enable_debug_privilege();
         stop_stale();
         {
@@ -469,7 +472,7 @@ impl Watch {
             ))
             .start_and_process()
             .map_err(|_| ())?;
-        recorder::set_working("trace", true);
+        recorder::set_working("trace", !sight.blind());
         let started = Instant::now();
         let mut lost_before = 0;
         let (mut handled, mut silent) = (0, 0);
@@ -489,8 +492,18 @@ impl Watch {
             }
             // Only a session that was stopped from outside cannot be asked.
             let lost = events_lost().ok_or(())?;
+            let seen = trace.events_handled();
+            let was_blind = sight.blind();
+            sight.look((seen - handled) as u64, lost.saturating_sub(lost_before));
+            if sight.blind() != was_blind {
+                recorder::set_working("trace", was_blind);
+                if !was_blind {
+                    recorder::fault(Code::Trace, None);
+                }
+            }
             if lost > lost_before {
                 recorder::debug("events lost", lost - lost_before);
+                recorder::debug("events seen", (seen - handled) as u64);
                 lost_before = lost;
                 let mut s = self.state();
                 s.lost = true;
@@ -502,12 +515,8 @@ impl Watch {
                     return Ok(true);
                 }
             }
-            silent = if trace.events_handled() == handled {
-                silent + 1
-            } else {
-                0
-            };
-            handled = trace.events_handled();
+            silent = if seen == handled { silent + 1 } else { 0 };
+            handled = seen;
             if silent >= TOO_MANY_LOOKS {
                 // Dead, or nothing is going on: starting again does no harm either way.
                 recorder::debug("trace went silent", 1);

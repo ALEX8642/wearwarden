@@ -17,6 +17,7 @@ pub mod report;
 pub mod rules;
 pub mod sample;
 pub mod scrub;
+pub mod sight;
 pub mod store;
 pub mod tracefilter;
 pub mod update;

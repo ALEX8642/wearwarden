@@ -89,8 +89,6 @@ If not, Windows warns about an unknown publisher; the README says so.
   `docs/superpowers/specs/2026-12-27-watch-every-write-design.md`.
 
 ## Known issues
-- If another trace session on the PC makes Windows drop nearly all events, WearWarden sees nothing and still says it is
-  watching. Seen once, in a virtual machine where a measuring tool of this project was left running. Next: say so in Status.
 - The pipe has no read timeout.
 - A file name lookup that hangs costs one thread, three at most, until the service restarts.
 - A rename that fails is taken to have worked, as the trace does not match results to requests.
