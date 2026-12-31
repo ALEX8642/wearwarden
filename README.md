@@ -17,10 +17,9 @@ Warns when a program is silently wasting SSD writes on Windows.
 Watches every file write and adds it up per program. It speaks up when a program
 - **keeps saving the same files again and again**: at least 2 GB in the last 24 hours the PC was on, with 50 MB
   or more in at least 6 of them. However long it has gone on, that never counts as normal;
-- **does the same in short bursts, on most days** (from the next version): at least 5 GB a day on 5 of the last 7 days.
+- **does the same in short bursts, on most days**: at least 5 GB a day on 5 of the last 7 days.
   It cannot tell whether that is waste or work the program has to do, and the alert says so; or
-- **writes far more than it usually does** in a day, or, from the next version, on two days within a week. More than 50 GB
-  in a day is reported at once. The alert lists the folders most of it went to.
+- **writes far more than it usually does** on two days within a week. More than 50 GB in a day is reported at once. The alert lists the folders most of it went to.
 
 Each alert also says whether it matters for your SSD: about how much of a typical 1 TB drive's rated life that writing
 would use in a year. Much of the waste is no danger to the drive, but still worth reporting to whoever makes the program.
@@ -66,7 +65,7 @@ default settings, next to programs that write in a known way. Shown is how long 
 **Why WearWarden ignores the 24 GB burst, and will go on doing so.** It looks for patterns that last. One such burst uses
 about 0.004% of a typical 1 TB drive's rated life, and from outside it looks the same as work a program has to do now
 and then, such as rebuilding its database. An alert would mostly be a false alarm. If it goes on past 50 GB in a day you
-hear about it, and from the next version also if it comes back on most days. If you want to know about every burst, SSDGuard was the fastest.
+hear about it, and since 0.5.0 also if it comes back on most days. If you want to know about every burst, SSDGuard was the fastest.
 
 Read this with care:
 - It is one test on one virtual machine, by the maker of one of the tools. A virtual disk may affect some of them. I do not know why SSD
