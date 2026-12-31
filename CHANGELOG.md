@@ -2,8 +2,9 @@
 
 ## 0.5.1 (alpha)
 There was no 0.5.0.
-- Sharing an alert includes the names of the files and folders and the WearWarden version, because without them nobody
-  could tell what a program was writing. You see all of it first and can change it on GitHub before you submit.
+- Sharing an alert includes the names of the files and folders, why it was raised, and the WearWarden and Windows
+  versions, because without them nobody could tell what a program was writing. You see all of it first and can change it
+  on GitHub before you submit.
 - The first start says that WearWarden is running and where to find it. Starting it again says so too, instead of adding
   a second icon.
 - New: a program that rewrites the same files in short bursts, at least 5 GB a day on 5 of the last 7 days, gets an

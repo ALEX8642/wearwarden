@@ -212,10 +212,23 @@ pub fn alert_text(alert: &Alert) -> AlertText {
 /// Windows may cut off a longer one.
 const LONGEST_LINK: usize = 2_000;
 
-/// `text` from the service and which WearWarden it is, and the files and folders of the alert: without
-/// them nobody can tell what a program was writing. The user's folder goes by its general name.
-pub fn share_body(text: &str, version: &str, alert: &Alert) -> String {
-    let mut body = format!("{text}\n\nWearWarden {version}");
+/// `text` from the service, what it was seen with, why there is an alert, and its files and folders:
+/// without them nobody can tell what a program was writing. The user's folder goes by its general name.
+pub fn share_body(text: &str, seen_with: &str, alert: &Alert) -> String {
+    let mut body = format!("{text}\n\n{seen_with}\nAlert: {}", alert_text(alert).heading);
+    if alert.rewritten > 0 {
+        body += &format!(
+            "\nRewritten in 24 hours of use: {}, in {} of those hours",
+            size(alert.rewritten),
+            alert.hours
+        );
+    }
+    if alert.days > 0 {
+        body += &format!("\nDays with a lot of rewriting: {} of 7", alert.days);
+    }
+    if alert.at_least {
+        body += "\nSome writes were missed, so the amounts are minimums.";
+    }
     let files = alert.rewrites.iter().map(|r| {
         format!(
             "{}: {} into the same {}",
@@ -790,8 +803,11 @@ mod tests {
         let mut place = Place::new(r"C:\Users\jsmith\AppData\Local\Acme\Cache\data_1", 20_000_000_000);
         place.written = 25_000_000_000;
         a.places = vec![place];
-        let with = share_body("{}", "9.8.7", &a);
-        assert!(with.starts_with("{}\n\nWearWarden 9.8.7\n"), "{with}");
+        let with = share_body("{}", "WearWarden 9.8.7, Windows 26300.1", &a);
+        assert!(
+            with.starts_with("{}\n\nWearWarden 9.8.7, Windows 26300.1\n"),
+            "{with}"
+        );
         assert!(
             with.contains(r"%LOCALAPPDATA%\Acme\Default\History: 30 GB into the same 40 MB"),
             "{with}"
@@ -820,10 +836,16 @@ mod tests {
     }
     #[test]
     fn an_alert_without_files_has_no_list_of_them() {
-        assert_eq!(
-            share_body("{}", "1.0.0", &alert(vec![])),
-            "{}\n\nWearWarden 1.0.0"
-        );
+        let text = share_body("{}", "1.0.0", &alert(vec![]));
+        assert_eq!(text, "{}\n\n1.0.0\nAlert: a.exe wrote 31 GB in a day");
+    }
+    #[test]
+    fn a_shared_alert_says_why_it_was_raised() {
+        let mut a = alert(vec![]);
+        (a.rewritten, a.hours, a.days, a.at_least) = (7_000_000_000, 5, 6, true);
+        let text = share_body("{}", "1.0.0", &a);
+        assert!(text.contains("7 GB, in 5 of those hours"), "{text}");
+        assert!(text.contains("6 of 7") && text.contains("minimums"), "{text}");
     }
     #[test]
     fn share_url_contains_only_the_shown_text() {

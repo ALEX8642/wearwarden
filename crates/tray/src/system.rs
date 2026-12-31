@@ -5,6 +5,7 @@ use windows_sys::{
     Win32::{
         Foundation::{CloseHandle, HANDLE, WAIT_TIMEOUT},
         System::{
+            Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD},
             Services::*,
             SystemInformation::OSVERSIONINFOW,
             Threading::{CreateMutexW, WaitForSingleObject},
@@ -40,6 +41,28 @@ pub fn windows_build() -> u32 {
     info.dwOSVersionInfoSize = std::mem::size_of::<OSVERSIONINFOW>() as u32;
     unsafe { RtlGetVersion(&mut info) };
     info.dwBuildNumber
+}
+
+/// The build and its update, such as 26300.10251.
+pub fn windows_version() -> String {
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain([0]).collect() };
+    let mut update = 0u32;
+    let mut bytes = std::mem::size_of_val(&update) as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            wide(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion").as_ptr(),
+            wide("UBR").as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&mut update as *mut u32).cast(),
+            &mut bytes,
+        )
+    };
+    match status {
+        0 => format!("{}.{update}", windows_build()),
+        _ => windows_build().to_string(),
+    }
 }
 
 /// Why the service might not be answering: its exit code if it stopped, else its state.

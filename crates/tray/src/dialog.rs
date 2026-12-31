@@ -1,5 +1,8 @@
 //! Windows' own dialogs: an alert with its choices, sharing, questions and messages.
-use crate::form::{shield, wide};
+use crate::{
+    form::{shield, wide},
+    system,
+};
 use std::{mem, ptr};
 use wearwarden_core::{
     engine::Alert,
@@ -235,7 +238,12 @@ fn share(alert: &Alert, ask: impl Fn(Request) -> Option<Response>) {
         );
         return;
     };
-    let text = share_body(&text, env!("CARGO_PKG_VERSION"), alert);
+    let seen_with = format!(
+        "WearWarden {}, Windows {}",
+        env!("CARGO_PKG_VERSION"),
+        system::windows_version()
+    );
+    let text = share_body(&text, &seen_with, alert);
     if confirm(
         "This is everything that will be sent",
         &format!("{text}\n\n{SHARE_WARNING}"),
