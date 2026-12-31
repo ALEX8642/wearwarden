@@ -78,7 +78,7 @@ fn try_install(release: &Release) -> Option<()> {
 pub fn run(
     shared: Arc<Mutex<settings::Settings>>,
     available: Arc<Mutex<Option<String>>>,
-    notify: impl Fn(&str),
+    notify: impl Fn(&str) -> bool,
 ) {
     let cache = settings::folder().join("index-v3.json");
     let (mut fetched, mut checked) = (None, None);

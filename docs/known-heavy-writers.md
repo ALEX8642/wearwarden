@@ -7,7 +7,7 @@ user say so. None of it is a verdict on the company.
 |---|---|---|---|
 | [Intel Computing Improvement Program](#intel-computing-improvement-program-2411261) | Rewrites its databases about 80 times over each day | Confirmed and [reported to Intel](https://github.com/ALEX8642/wearwarden/issues/29), no answer yet | |
 | [Filen](#filen-3055), cloud sync | Saves its whole list of files again every minute; more than 80 GB in 2 days for one user | [Reported by a user](https://github.com/ALEX8642/wearwarden/issues/25) and confirmed by Filen, which plans to solve it in its next desktop app | |
-| [Firefox](#firefox-162002) | Saves your open tabs every 15 seconds | By design, and there is a setting | |
+| [Firefox](#firefox-16202) | Saves your open tabs every 15 seconds | By design, and there is a setting | |
 
 Found another one? [Open an issue](https://github.com/ALEX8642/wearwarden/issues/new), or use "Send a report" in a WearWarden alert, which needs no account.
 

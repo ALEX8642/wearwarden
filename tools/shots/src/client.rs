@@ -66,7 +66,7 @@ pub fn alert(signed: bool) -> Alert {
             })
             .into_iter()
             .collect(),
-        fixed_in: None,
+        problem: None,
         a_day: Some(6_900_000_000),
     }
 }

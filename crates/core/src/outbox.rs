@@ -25,11 +25,15 @@ impl Outbox {
     pub fn add(&self, body: &[u8], now: u64) -> io::Result<PathBuf> {
         let dir = self.0.join("pending");
         fs::create_dir_all(&dir)?;
-        // Padded so names sort by age; the suffix keeps two in one second apart.
-        let path = (0..)
-            .map(|n| dir.join(format!("{now:012}-{n:03}.json")))
-            .find(|p| !p.exists())
+        // Padded so names sort by age; the suffix keeps two in one second apart, also from those kept.
+        let name = (0..)
+            .map(|n| format!("{now:012}-{n:03}.json"))
+            .find(|name| {
+                let used = |folder: &str| self.0.join(folder).join(name).exists();
+                !["pending", "sent", "rejected"].into_iter().any(used)
+            })
             .expect("unbounded");
+        let path = dir.join(name);
         fs::write(&path, body)?;
         // Never the new one, which sorts first if the clock was set back.
         let mut others = files(&dir);
@@ -158,6 +162,13 @@ mod tests {
         assert_eq!(fs::read_dir(out.folder().join("sent")).unwrap().count(), 1);
     }
 
+    #[test]
+    fn a_new_report_is_not_taken_for_one_that_was_refused() {
+        let out = outbox("again");
+        let first = out.add(b"one", 5).unwrap();
+        out.rejected(&first);
+        assert_ne!(out.add(b"two", 5).unwrap().file_name(), first.file_name());
+    }
     #[test]
     fn only_so_many_wait() {
         let out = outbox("cap");
