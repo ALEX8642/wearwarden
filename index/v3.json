@@ -1,0 +1,44 @@
+{
+  "entries": [],
+  "explained": [
+    {
+      "publisher": "Intel Corporation",
+      "program": "esrv_svc.exe",
+      "files": ["w-000000.db"],
+      "what": "What Intel's Computing Improvement Program collects about this PC: how the processor is used and which programs run.",
+      "avoidable": true,
+      "fix": "Uninstall \"Intel(R) Computing Improvement Program\" in Windows Settings, under Installed apps. It is optional.",
+      "cost": "Nothing we know of. Drivers do not need it.",
+      "link": "https://github.com/ALEX8642/wearwarden/blob/main/docs/known-heavy-writers.md"
+    },
+    {
+      "publisher": "Mozilla Corporation",
+      "program": "firefox.exe",
+      "files": ["recovery.jsonlz4", "recovery.baklz4"],
+      "what": "Your open tabs, saved every 15 seconds while you browse so they can come back after a crash.",
+      "avoidable": false,
+      "fix": "In about:config, set browser.sessionstore.interval to 60000 to save once a minute. In our test that wrote about a third as much.",
+      "cost": "After a crash, up to a minute of changes to your tabs is lost instead of 15 seconds.",
+      "link": "https://github.com/ALEX8642/wearwarden/blob/main/docs/known-heavy-writers.md"
+    },
+    {
+      "publisher": "Mozilla Corporation",
+      "program": "firefox.exe",
+      "files": ["places.sqlite-wal", "places.sqlite"],
+      "what": "Your history and bookmarks, saved as you open pages.",
+      "avoidable": false,
+      "link": "https://github.com/ALEX8642/wearwarden/blob/main/docs/known-heavy-writers.md"
+    }
+  ],
+  "problems": [
+    {
+      "name": "Intel Computing Improvement Program",
+      "publisher": "Intel Corporation",
+      "program": "esrv_svc.exe",
+      "measured": "2.4.11261",
+      "what": "It collects usage data for Intel and rewrites its databases about 80 times over each day: 11.5 GB in a day on one laptop.",
+      "fix": "It is optional. Uninstall \"Intel(R) Computing Improvement Program\" in Windows Settings, under Installed apps. Drivers do not need it.",
+      "link": "https://github.com/ALEX8642/wearwarden/blob/main/docs/known-heavy-writers.md"
+    }
+  ]
+}

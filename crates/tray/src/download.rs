@@ -13,7 +13,7 @@ use wearwarden_core::{
     update::{newer_release, Release},
 };
 
-const INDEX: &str = "https://raw.githubusercontent.com/ALEX8642/wearwarden/main/index/v2.json";
+const INDEX: &str = "https://raw.githubusercontent.com/ALEX8642/wearwarden/main/index/v3.json";
 const RELEASES: &str = "https://api.github.com/repos/ALEX8642/wearwarden/releases?per_page=20";
 const LARGEST: u64 = 5_000_000;
 const LARGEST_PACKAGE: u64 = 100_000_000;
@@ -80,7 +80,7 @@ pub fn run(
     available: Arc<Mutex<Option<String>>>,
     notify: impl Fn(&str),
 ) {
-    let cache = settings::folder().join("index-v2.json");
+    let cache = settings::folder().join("index-v3.json");
     let (mut fetched, mut checked) = (None, None);
     let mut told = String::new();
     loop {

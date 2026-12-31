@@ -206,11 +206,18 @@ fn tick(watch: &Watch, engine: &mut Engine, publishers: &mut Publishers) {
         engine.lost_events(hour);
     }
     let (activity, paths) = activity(drained, publishers);
+    let version = |app: &AppKey| {
+        let path = paths.get(app)?;
+        path.to_str().filter(|p| is_local_file_path(p))?;
+        signer::version(path)
+    };
+    for app in paths.keys().filter(|app| app.publisher.is_some()) {
+        if engine.is_listed(app) {
+            engine.runs(app.clone(), version(app));
+        }
+    }
     let raised = engine.tick(today(), hour, activity, &mut |app| Facts {
-        version: paths
-            .get(app)
-            .filter(|path| path.to_str().is_some_and(is_local_file_path))
-            .and_then(|path| signer::version(path)),
+        version: version(app),
         drive_total: drive_win::system_drive_written(),
     });
     if raised > 0 {
@@ -296,6 +303,7 @@ fn engine_loop(
                     errors: recorder::errors(),
                     debug_log: recorder::debug_tail(8000),
                     nearest: engine.nearest(),
+                    notices: engine.notices(),
                 }));
             }
             Message::Request(Request::SetDebug(on), reply) => {

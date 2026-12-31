@@ -46,7 +46,7 @@ Done when: a tester outside the owner's network has installed it and a report fr
 The number goes up with every release from here on; the four alphas before it all called themselves 0.1.0.
 - [x] The tray icon shows the state: watching, an alert waiting (amber dot), or not watching (grey). A program on its way
   to an alert shows in the tooltip only.
-- [x] Alerts explain known programs from `index/v2.json`: what the files are, whether the writing looks avoidable, what to
+- [x] Alerts explain known programs from `index/v3.json`: what the files are, whether the writing looks avoidable, what to
   change and what that costs. The alert still appears, and the app changes no settings itself.
 - [x] After a silent install the tray starts, as winget needs.
 

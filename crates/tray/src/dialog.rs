@@ -7,9 +7,10 @@ use std::{mem, ptr};
 use wearwarden_core::{
     engine::Alert,
     present::{
-        alert_text, expected_text, is_about_volume, share_body, share_title, share_url, size, SHARE_WARNING,
+        alert_text, expected_text, is_about_volume, notice_text, share_body, share_title, share_url, size,
+        SHARE_WARNING,
     },
-    protocol::{Request, Response},
+    protocol::{Notice, Request, Response},
 };
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
@@ -210,6 +211,23 @@ pub fn alert(alert: &Alert, ask: impl Fn(Request) -> Option<Response>, exclude: 
             answer(Request::Dismiss(alert.id), ask);
         }
         _ => {}
+    }
+}
+
+/// A known problem of a program that runs here.
+pub fn notice(notice: &Notice) {
+    let (heading, text) = notice_text(notice);
+    if (Dialog {
+        heading: &heading,
+        text: &text,
+        buttons: &[(MORE, "Read more on GitHub"), (NO, "Close")],
+        safe: NO,
+        ..Default::default()
+    })
+    .show()
+        == MORE
+    {
+        open(&notice.problem.link);
     }
 }
 
