@@ -530,9 +530,13 @@ impl Engine {
         self.index.is_listed(app)
     }
 
-    /// A listed program wrote something, and this is its version.
+    /// A listed program that wrote something is still here, in this version.
     pub fn runs(&mut self, app: AppKey, version: Option<String>) {
         self.listed.insert(app, version);
+    }
+
+    pub fn is_gone(&mut self, app: &AppKey) {
+        self.listed.remove(app);
     }
 
     /// Known problems the user has not read about yet. An alert says the same, so one that waits comes first.
@@ -1625,6 +1629,10 @@ mod tests {
         assert!(solved.new && solved.problem.fixed_in.as_deref() == Some("1.6"));
         e.runs(app("a.exe"), Some("1.6.0.0".into()));
         assert!(e.notices().is_empty(), "updated");
+        e.runs(app("a.exe"), Some("1.5.0.0".into()));
+        assert_eq!(e.notices().len(), 1);
+        e.is_gone(&app("a.exe"));
+        assert!(e.notices().is_empty(), "removed");
     }
     #[test]
     fn what_was_told_outlives_a_restart_but_not_the_history() {
