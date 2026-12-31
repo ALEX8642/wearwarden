@@ -3,24 +3,35 @@
 Programs measured writing far more than they keep. Each entry is a measurement anyone can repeat,
 not a verdict on the company.
 
+| Program | What it does | Status | Fixed in |
+|---|---|---|---|
+| [Intel Computing Improvement Program](#intel-computing-improvement-program-2411261) | Rewrites its databases about 80 times over each day | Confirmed and [reported to Intel](https://github.com/ALEX8642/wearwarden/issues/29), no answer yet | |
+| [Filen](#filen), cloud sync | About 5 GB an hour for one user | [Reported by a user](https://github.com/ALEX8642/wearwarden/issues/25), who says Filen is working on a fix | |
+| [Firefox](#firefox-162002) | Saves your open tabs every 15 seconds | By design, and there is a setting | |
+
+Found another one? [Open an issue](https://github.com/ALEX8642/wearwarden/issues/new), or use "Report on GitHub" in a WearWarden alert.
+
 ## Rules
+- Each program has an issue, where measurements, reports and answers are collected. This page is the summary.
 - Listed only after a full day of data. "Seen once" means one PC; a second PC makes it confirmed.
   "Test only" means made-up use for less than a day: it shows how the program writes, not how much it writes for you.
 - The vendor is told when an entry is added. These are not security problems, so there is no waiting period.
 - Writing a lot can be a choice rather than a mistake. The entry says what was measured, not why.
-- Fixes stay on the page, marked with the version that fixed them.
+- "Reported by a user" means nobody else has measured it yet, and the figures are theirs.
+- "Fixed" means that someone measured the new version, not only that a fix was announced. Fixed programs stay on the page,
+  marked with the version that fixed them.
 
 ## Each entry
 Program, publisher and exact version; file written, its size, amount written and over how long;
 Windows build and hardware; how to check it; what a user can do; status (seen once, confirmed,
-reported to vendor, fixed in version X).
+reported to vendor, fixed in version X, by design); its history, with dates.
 
 ## Entries
 
 ### Intel Computing Improvement Program 2.4.11261
 Status: **confirmed** on two systems, a laptop (2026-12-26) and a clean virtual machine (2026-12-28).
 [Reported to Intel](https://community.intel.com/t/computing-improvement-program-esrv-svc-exe-rewrites-its-databases-about-80-times-over-each-day/147201)
-on 2026-12-28; no answer yet.
+on 2026-12-28; no answer yet. [Issue #29](https://github.com/ALEX8642/wearwarden/issues/29).
 
 An optional program that collects usage data for Intel. It can arrive with Intel Driver & Support Assistant.
 Its service, `esrv_svc.exe` (signed by Intel Corporation), saves to small databases and rewrites them all day.
@@ -72,8 +83,22 @@ silent, because it writes steadily just below their limit. Alpha 4 has a new rul
 virtual machine it flagged the program on 2026-12-29, after 22 hours of data: 2.02 GB rewritten into one 56 MB file.
 `tools/churn`, counting separately over the same hours, came to 2.04 GB.
 
+**History**
+- 2026-12-26: measured on the laptop
+- 2026-12-28: confirmed in the virtual machine, and reported to Intel
+
+### Filen
+Status: **reported by a user**, 2026-12-31. [Issue #25](https://github.com/ALEX8642/wearwarden/issues/25). We have not measured it.
+
+Filen is a cloud sync and backup program. A WearWarden user saw it write more than 80 GB in 2 days, about 5 GB an hour,
+with a great many small files being synced. They write that Filen's support confirmed the cause, rewriting database files every
+minute while checking for changes, and is working on a fix. Which version and which files is still open.
+
+**History**
+- 2026-12-31: reported by a user, who had already told Filen
+
 ### Firefox 162.0.2
-Status: **test only**, one virtual machine, 2026-12-28. Written on purpose, and there is a setting.
+Status: **by design**, and there is a setting. Test only: one virtual machine, 2026-12-28.
 
 Firefox saves your open tabs every 15 seconds while you browse, so they can come back after a crash. Each save writes the
 whole list again. Its history database is also rewritten as pages are opened.
