@@ -1,7 +1,7 @@
 # Known heavy writers
 
-Programs measured writing far more than they keep. Each entry is a measurement anyone can repeat,
-not a verdict on the company.
+Programs that write far more than they keep. Our own entries are measurements anyone can repeat; those reported by a
+user say so. None of it is a verdict on the company.
 
 | Program | What it does | Status | Fixed in |
 |---|---|---|---|
@@ -12,7 +12,8 @@ not a verdict on the company.
 Found another one? [Open an issue](https://github.com/ALEX8642/wearwarden/issues/new), or use "Report on GitHub" in a WearWarden alert.
 
 ## Rules
-- Each program has an issue, where measurements, reports and answers are collected. This page is the summary.
+- Each program with an open problem has an issue, where measurements, reports and answers are collected. This page is the
+  summary.
 - Listed only after a full day of data. "Seen once" means one PC; a second PC makes it confirmed.
   "Test only" means made-up use for less than a day: it shows how the program writes, not how much it writes for you.
 - The vendor is told when an entry is added. These are not security problems, so there is no waiting period.
