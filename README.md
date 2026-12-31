@@ -189,4 +189,4 @@ Code: MIT (`LICENSE`). Community signatures: CC0 (`index/LICENSE`).
 ## Support
 
 WearWarden is free and stays free. If it saved your SSD some writes, you can
-[buy me a coffee](https://github.com/sponsors/ALEX8642). It will be converted into AI tokens.
+[buy me a coffee](https://buymeacoffee.com/alex8642). It will be converted into AI tokens.
