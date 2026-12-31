@@ -243,7 +243,8 @@ fn share(alert: &Alert, ask: impl Fn(Request) -> Option<Response>) {
         env!("CARGO_PKG_VERSION"),
         system::windows_version()
     );
-    let text = share_body(&text, &seen_with, alert);
+    let home = std::env::var("USERPROFILE").unwrap_or_default();
+    let text = share_body(&text, &seen_with, alert, &home);
     if confirm(
         "This is everything that will be sent",
         &format!("{text}\n\n{SHARE_WARNING}"),

@@ -214,7 +214,7 @@ const LONGEST_LINK: usize = 2_000;
 
 /// `text` from the service, what it was seen with, why there is an alert, and its files and folders:
 /// without them nobody can tell what a program was writing. The user's folder goes by its general name.
-pub fn share_body(text: &str, seen_with: &str, alert: &Alert) -> String {
+pub fn share_body(text: &str, seen_with: &str, alert: &Alert, home: &str) -> String {
     let mut body = format!("{text}\n\n{seen_with}\nAlert: {}", alert_text(alert).heading);
     if alert.rewritten > 0 {
         body += &format!(
@@ -232,15 +232,15 @@ pub fn share_body(text: &str, seen_with: &str, alert: &Alert) -> String {
     let files = alert.rewrites.iter().map(|r| {
         format!(
             "{}: {} into the same {}",
-            short_path(&r.path),
+            short_path(&r.path, home),
             size(r.written),
             size(r.size)
         )
     });
     let folders = alert.places.iter().map(|p| {
-        let folder = short_path(&p.folder);
+        let folder = short_path(&p.folder, home);
         // The file can be further down, in a folder with the user's name.
-        let file = short_path(&format!("{}{}", p.folder, p.file));
+        let file = short_path(&format!("{}{}", p.folder, p.file), home);
         let mostly = mostly(p, file.strip_prefix(&folder).unwrap_or(&file));
         format!("{folder}: {}{mostly}", size(p.written))
     });
@@ -270,13 +270,15 @@ pub fn share_body(text: &str, seen_with: &str, alert: &Alert) -> String {
 }
 
 /// The path with `%LOCALAPPDATA%` and the like in place of folders that hold a user name.
-fn short_path(path: &str) -> String {
+fn short_path(path: &str, home: &str) -> String {
     let start = |folder: &str| {
         path.get(..folder.len())
             .is_some_and(|p| p.eq_ignore_ascii_case(folder))
     };
+    // The user's folder can be somewhere else than in Users.
     let known = known_folders(path)
         .into_iter()
+        .chain((!home.is_empty()).then(|| (home.trim_end_matches('\\').to_string(), "%USERPROFILE%")))
         .filter(|(folder, _)| start(folder) && path[folder.len()..].starts_with('\\'))
         .max_by_key(|(folder, _)| folder.len());
     match known {
@@ -810,7 +812,7 @@ mod tests {
         let mut place = Place::new(r"C:\Users\jsmith\AppData\Local\Acme\Cache\data_1", 20_000_000_000);
         place.written = 25_000_000_000;
         a.places = vec![place];
-        let with = share_body("{}", "WearWarden 9.8.7, Windows 26300.1", &a);
+        let with = share_body("{}", "WearWarden 9.8.7, Windows 26300.1", &a, "");
         assert!(
             with.starts_with("{}\n\nWearWarden 9.8.7, Windows 26300.1\n"),
             "{with}"
@@ -836,14 +838,14 @@ mod tests {
             });
         }
         a.rewrites.push(rewrite());
-        let with = share_body("{}", "1.0.0", &a);
+        let with = share_body("{}", "1.0.0", &a, "");
         assert!(share_url(&with).len() <= LONGEST_LINK);
         assert!(with.contains("x.json"), "a short one still fits: {with}");
         assert!(with.contains("more"), "says that some are missing: {with}");
     }
     #[test]
     fn an_alert_without_files_has_no_list_of_them() {
-        let text = share_body("{}", "1.0.0", &alert(vec![]));
+        let text = share_body("{}", "1.0.0", &alert(vec![]), "");
         assert_eq!(text, "{}\n\n1.0.0\nAlert: a.exe wrote 31 GB in a day");
     }
     #[test]
@@ -852,22 +854,32 @@ mod tests {
         place.file = r"jsmith\AppData\Local\Acme\x.db".into();
         let mut a = alert(vec![]);
         a.places = vec![place];
-        let text = share_body("{}", "1.0.0", &a);
+        let text = share_body("{}", "1.0.0", &a, "");
         assert!(!text.contains("jsmith"), "{text}");
         assert!(text.contains(r"mostly %LOCALAPPDATA%\Acme\x.db"), "{text}");
+    }
+    #[test]
+    fn a_user_folder_in_an_unusual_place_is_not_shown_either() {
+        let mut a = alert(vec![rewrite()]);
+        a.rewrites[0].path = r"D:\Profiles\jsmith\x.db".into();
+        let text = share_body("{}", "1.0.0", &a, r"D:\Profiles\JSmith");
+        assert!(
+            text.contains(r"%USERPROFILE%\x.db") && !text.contains("jsmith"),
+            "{text}"
+        );
     }
     #[test]
     fn even_very_long_names_fit_in_a_link() {
         let mut a = alert(vec![rewrite()]);
         a.app.program = "\u{e9}".repeat(400);
-        let text = share_body(&"\u{e9}".repeat(900), "1.0.0", &a);
+        let text = share_body(&"\u{e9}".repeat(900), "1.0.0", &a, "");
         assert!(share_url(&text).len() <= LONGEST_LINK);
     }
     #[test]
     fn a_shared_alert_says_why_it_was_raised() {
         let mut a = alert(vec![]);
         (a.rewritten, a.hours, a.days, a.at_least) = (7_000_000_000, 5, 6, true);
-        let text = share_body("{}", "1.0.0", &a);
+        let text = share_body("{}", "1.0.0", &a, "");
         assert!(text.contains("7 GB, in 5 of those hours"), "{text}");
         assert!(text.contains("6 of 7") && text.contains("minimums"), "{text}");
     }
