@@ -3,7 +3,7 @@ export const CODES = [
   'panic', 'unclean-stop', 'trace', 'pipe', 'save', 'history', 'update', 'config', 'data-folder',
   'service-unreachable', 'download', 'settings', 'notify', 'send',
 ];
-const LIMIT_BYTES = 16384;
+const LIMIT_BYTES = 40960;
 const NEW_PER_DAY = 20;
 
 const LOCATION = /^(crates\/(core|service|tray)\/[a-z0-9_/]{1,60}\.rs:\d{1,6}|dependency|start|unknown)$/;

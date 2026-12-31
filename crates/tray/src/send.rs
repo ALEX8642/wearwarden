@@ -1,6 +1,6 @@
 //! Sending bug reports: queued on disk first, so nothing is lost and every one can be read.
 use crate::{client, settings, system};
-use std::{sync::Mutex, time::Duration};
+use std::{path::PathBuf, sync::Mutex, time::Duration};
 use wearwarden_core::{
     diag::Code,
     outbox::Outbox,
@@ -87,14 +87,15 @@ pub fn queue_automatic() {
     );
 }
 
-/// Send what is waiting. Returns whether nothing is left.
-pub fn flush() -> bool {
+/// Send what is waiting. Returns what the relay refused.
+pub fn flush() -> Vec<PathBuf> {
     // The window and the background loop must not send one file twice.
     static SENDING: Mutex<()> = Mutex::new(());
     let _one = SENDING.lock().unwrap_or_else(|e| e.into_inner());
     let out = outbox();
+    let mut refused = Vec::new();
     let Some(url) = URL else {
-        return out.pending().is_empty();
+        return refused;
     };
     for path in out.pending() {
         let Ok(body) = std::fs::read(&path) else {
@@ -113,12 +114,13 @@ pub fn flush() -> bool {
             Err(ureq::Error::StatusCode(code)) if (400..500).contains(&code) && code != 429 => {
                 recorder::fault(Code::Send, Some(code.into()));
                 out.rejected(&path);
+                refused.push(path);
             }
             Err(_) => {
                 recorder::fault(Code::Send, None);
-                return false;
+                return refused;
             }
         }
     }
-    true
+    refused
 }

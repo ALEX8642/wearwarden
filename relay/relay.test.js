@@ -60,6 +60,12 @@ test('an alert is filed under its program, with all of it quoted', async () => {
   assert.match(issue.body, /Contact:\n\n {4}\(nothing written\)/);
 });
 
+test('an alert with long names in any language fits', async () => {
+  const { send } = setup();
+  const long = { ...alert, description: '漢'.repeat(2000), contact: '漢'.repeat(200), details: '漢'.repeat(8000) };
+  assert.equal((await send(long)).status, 201);
+});
+
 test('anything else is refused before GitHub is asked', async () => {
   const bad = [
     'not json', 'null', '[]',
@@ -71,7 +77,7 @@ test('anything else is refused before GitHub is asked', async () => {
     { ...manual, description: 'x'.repeat(2001) },
     { ...manual, debug_log: 'free text here\n' },
     { ...manual, parts: [{ name: '<b>', ok: true }] },
-    { ...manual, description: 'x'.repeat(20000) },
+    { ...manual, description: 'x'.repeat(50000) },
     { ...alert, program: 'a\nb' },
     { ...alert, program: '' },
     { ...alert, contact: 'x'.repeat(201) },

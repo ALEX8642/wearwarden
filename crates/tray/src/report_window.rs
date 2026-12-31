@@ -144,30 +144,34 @@ fn preview(owner: &Form, text: &str) {
 fn submit(body: &[u8], thanks: &str) -> bool {
     let out = send::outbox();
     let queued = out.add(body, wearwarden_core::recorder::now());
-    if queued.is_ok() && send::flush() && queued.as_ref().is_ok_and(|p| !p.exists()) {
-        // Gone from the queue: it was accepted or refused.
-        let sent = queued
-            .ok()
-            .and_then(|p| Some(out.folder().join("sent").join(p.file_name()?)));
-        if sent.is_some_and(|p| p.exists()) {
-            dialog::info("Report sent", thanks);
-            return true;
-        }
+    let refused = send::flush();
+    let Ok(report) = queued else {
         dialog::info(
-            "The report was refused",
-            "This version of WearWarden may be too old to send it.",
+            "The report could not be sent",
+            "It could not be saved first. The disk may be full.",
         );
         return false;
+    };
+    if !report.exists() {
+        // The background loop may have sent it, and been refused, just before.
+        let kept = report.file_name().map(|n| out.folder().join("rejected").join(n));
+        if refused.contains(&report) || kept.is_some_and(|p| p.exists()) {
+            dialog::info(
+                "The report was refused",
+                "This version of WearWarden may be too old to send it.",
+            );
+            return false;
+        }
+        dialog::info("Report sent", thanks);
+        return true;
     }
-    let saved = queued.is_ok();
-    let later = "It is saved and will be tried again by itself.";
     if dialog::confirm(
         "The report could not be sent now",
-        later,
+        "It is saved and will be tried again by itself.",
         "Open its folder",
         "Close",
     ) {
         dialog::open(&out.folder().to_string_lossy());
     }
-    saved
+    true
 }

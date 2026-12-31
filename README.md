@@ -114,10 +114,11 @@ It takes at least 6 hours of use to notice rewriting, 5 days if it comes in shor
   build and a count. **Report a problem** adds what you type, the app's status and, if you turned it
   on, its debug log. None of these hold file paths or program names.
 - **Send a report** on an alert is manual, one program at a time, and shows all of it first. It names the program and its
-  files and folders, and needs no account. Copies of all reports stay in `%APPDATA%\WearWarden\reports`.
+  files and folders, and needs no account. The last 50 reports sent stay in
+  `%APPDATA%\WearWarden\reports`.
 - Reports go through a small relay (`relay/`) to a private list only the maintainer reads. The relay
   uses your IP address to limit floods and does not put it in the report.
-- **Discuss on GitHub** opens a GitHub page with the same details instead, and shows the exact text first.
+- **Discuss on GitHub** opens a GitHub page with the same details instead, as far as they fit in a link, and shows the exact text first.
   **A GitHub submission is public and linked to your account.**
 
 The whole of it: [PRIVACY.md](PRIVACY.md), which the installer also shows.

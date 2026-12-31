@@ -11,6 +11,7 @@ use wearwarden_core::{
         share_url, size, SHARE_WARNING,
     },
     protocol::{Notice, Request, Response},
+    report::fit_details,
 };
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
@@ -207,7 +208,10 @@ pub fn alert(alert: &Alert, ask: impl Fn(Request) -> Option<Response>, exclude: 
         SNOOZE => answer(Request::Snooze(alert.id), ask),
         SEND => {
             if let Some((text, seen_with, home)) = to_share(alert, &ask) {
-                if report_window::alert(alert, &share_details(&text, &seen_with, alert, &home)) {
+                if report_window::alert(
+                    alert,
+                    &fit_details(&share_details(&text, &seen_with, alert, &home)),
+                ) {
                     answer(Request::Snooze(alert.id), ask);
                 }
             }

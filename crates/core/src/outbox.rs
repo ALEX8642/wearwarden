@@ -31,7 +31,10 @@ impl Outbox {
             .find(|p| !p.exists())
             .expect("unbounded");
         fs::write(&path, body)?;
-        trim(&dir, WAITING);
+        // Never the new one, which sorts first if the clock was set back.
+        let mut others = files(&dir);
+        others.retain(|p| *p != path);
+        remove_oldest(&others, WAITING - 1);
         Ok(path)
     }
 
@@ -109,7 +112,10 @@ fn files(dir: &Path) -> Vec<PathBuf> {
 }
 
 fn trim(dir: &Path, keep: usize) {
-    let found = files(dir);
+    remove_oldest(&files(dir), keep);
+}
+
+fn remove_oldest(found: &[PathBuf], keep: usize) {
     for old in &found[..found.len().saturating_sub(keep)] {
         let _ = fs::remove_file(old);
     }
@@ -158,6 +164,10 @@ mod tests {
         for n in 0..25 {
             out.add(b"x", n).unwrap();
         }
+        assert_eq!(out.pending().len(), 20);
+        // The clock was set back.
+        let new = out.add(b"new", 1).unwrap();
+        assert!(new.exists());
         assert_eq!(out.pending().len(), 20);
     }
 

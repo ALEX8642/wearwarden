@@ -9,6 +9,9 @@ pub const DESCRIPTION: usize = 2000;
 pub const CONTACT: usize = 200;
 const PROGRAM: usize = 100;
 const DETAILS: usize = 8000;
+/// An alert can be longer: file names in some languages take three bytes a letter.
+const ALERT_LIMIT: usize = 39_000;
+const LEFT_OUT: &str = "\n(the rest is left out)";
 const FAULTS: usize = 20;
 const WEEK: u64 = 7 * 86_400;
 
@@ -76,6 +79,16 @@ pub enum Report {
     },
 }
 
+/// As much of the details as a report holds. The user is shown this, so it does not depend on what
+/// they type.
+pub fn fit_details(details: &str) -> String {
+    if details.chars().count() <= DETAILS {
+        return details.into();
+    }
+    let kept: String = details.chars().take(DETAILS - LEFT_OUT.len()).collect();
+    kept + LEFT_OUT
+}
+
 /// An alert the user chose to send, cut to what the relay accepts.
 pub fn alert(
     version: &str,
@@ -96,8 +109,8 @@ pub fn alert(
             contact: cut(contact, CONTACT),
             details: cut(details, most),
         };
-        // Without any details it always fits, even if every character takes six bytes.
-        if most == 0 || serde_json::to_vec(&report).map_or(0, |b| b.len()) <= LIMIT {
+        // Only text no file name or keyboard can hold is ever too long here.
+        if most == 0 || serde_json::to_vec(&report).map_or(0, |b| b.len()) <= ALERT_LIMIT {
             return report;
         }
         most /= 2;
@@ -241,11 +254,27 @@ mod tests {
         for text in ["é", "\u{1}", "x", "\u{1f600}"] {
             let long = text.repeat(9000);
             let report = alert("0.1.0", 26300, &long, &long, &long, &long);
-            assert!(serde_json::to_vec(&report).unwrap().len() <= LIMIT, "{text:?}");
+            assert!(
+                serde_json::to_vec(&report).unwrap().len() <= ALERT_LIMIT,
+                "{text:?}"
+            );
             let r = json(&report);
             assert_eq!(r["kind"], "alert");
             assert_eq!(r["contact"].as_str().unwrap().chars().count(), 200);
         }
+    }
+
+    #[test]
+    fn the_details_shown_are_the_details_sent() {
+        for letter in ["\u{6f22}", "\\", "\u{1f600}"] {
+            let shown = fit_details(&letter.repeat(9000));
+            assert!(shown.ends_with(LEFT_OUT) && shown.chars().count() == DETAILS);
+            // An edit box counts an emoji as two.
+            let note = "\u{6f22}".repeat(DESCRIPTION);
+            let r = json(&alert("0.1.0", 1, "a.exe", &note, &note, &shown));
+            assert_eq!(r["details"], shown.as_str(), "{letter}");
+        }
+        assert_eq!(fit_details("short"), "short");
     }
 
     #[test]
