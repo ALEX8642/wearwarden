@@ -25,7 +25,7 @@ Each alert also says whether it matters for your SSD: about how much of a typica
 would use in a year. Much of the waste is no danger to the drive, but still worth reporting to whoever makes the program.
 
 <p>
-<img src="docs/images/alert.png" width="330" alt="An alert with sample data: overlay.exe keeps saving the same files again and again, with the files and buttons to mark it expected, snooze or share">
+<img src="docs/images/alert.png" width="330" alt="An alert with sample data: overlay.exe keeps saving the same files again and again, with the files and buttons to mark it expected, snooze or report">
 <img src="docs/images/top-writers.png" width="400" alt="Top writers with sample data: programs listed by how much they wrote in the last 7 days, and the share of an SSD's rated life that would use in a year">
 </p>
 
@@ -116,7 +116,7 @@ It takes at least 6 hours of use to notice rewriting, 5 days if it comes in shor
   `%APPDATA%\WearWarden\reports`.
 - Reports go through a small relay (`relay/`) to a private list only the maintainer reads. The relay
   uses your IP address to limit floods and does not put it in the report.
-- Sharing an alert is manual, one program at a time, and shows the exact text first. It names the files and folders.
+- Reporting an alert on GitHub is manual, one program at a time, and shows the exact text first. It names the files and folders.
   **A GitHub submission is public and linked to your account.**
 
 The whole of it: [PRIVACY.md](PRIVACY.md), which the installer also shows.

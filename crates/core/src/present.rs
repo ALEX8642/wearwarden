@@ -5,14 +5,28 @@ use crate::{
     paths::known_folders,
     places::Place,
     protocol::Status,
-    rules::{REWRITING_HOURS, REWRITING_TOTAL},
+    rules::{REALERT_MULTIPLE, REWRITING_HOURS, REWRITING_TOTAL},
     wear::{share_a_year, wear, Wear},
 };
 
-const ISSUES: &str = "https://github.com/ALEX8642/wearwarden/issues/new?title=Signature&body=";
+const ISSUES: &str = "https://github.com/ALEX8642/wearwarden/issues/new?title=";
+
+/// What only the user can tell. Kept short, as it is part of the link.
+const QUESTIONS: &str = "What is this program, and what were you doing when it wrote this much?
+
+
+\
+                         Does it happen often, or was it once, such as an update?
+
+
+";
 
 pub const SHARE_WARNING: &str =
-    "Submitting on GitHub is public and linked to your account. You can change the text there first.";
+    "Please answer the questions at the top on GitHub, then submit it there. It is \
+                                 public and linked to your account, and you can change the text first.
+
+\
+                                 Opening GitHub also snoozes this alert for a week.";
 
 pub fn size(bytes: u64) -> String {
     let (unit, scale) = match bytes {
@@ -215,7 +229,8 @@ const LONGEST_LINK: usize = 2_000;
 /// `text` from the service, what it was seen with, why there is an alert, and its files and folders:
 /// without them nobody can tell what a program was writing. The user's folder goes by its general name.
 pub fn share_body(text: &str, seen_with: &str, alert: &Alert, home: &str) -> String {
-    let mut body = format!("{text}\n\n{seen_with}\nAlert: {}", alert_text(alert).heading);
+    let title = share_title(alert);
+    let mut body = format!("{QUESTIONS}{text}\n\n{seen_with}\nAlert: {title}");
     if alert.rewritten > 0 {
         body += &format!(
             "\nRewritten in 24 hours of use: {}, in {} of those hours",
@@ -245,9 +260,7 @@ pub fn share_body(text: &str, seen_with: &str, alert: &Alert, home: &str) -> Str
         format!("{folder}: {}{mostly}", size(p.written))
     });
     // Unusually long names, which leave no room for more.
-    while share_url(&body).len() > LONGEST_LINK - 60 {
-        body.pop();
-    }
+    while share_url(&title, &body).len() > LONGEST_LINK - 60 && body.pop().is_some() {}
     let mut left_out = 0;
     let more = |n: usize| format!("\nand {n} more");
     for (n, line) in files.chain(folders).enumerate() {
@@ -257,7 +270,7 @@ pub fn share_body(text: &str, seen_with: &str, alert: &Alert, home: &str) -> Str
             "\n"
         };
         // Always leaves room to say how many are missing.
-        if share_url(&format!("{body}{start}{line}{}", more(usize::MAX))).len() <= LONGEST_LINK {
+        if share_url(&title, &format!("{body}{start}{line}{}", more(usize::MAX))).len() <= LONGEST_LINK {
             body += &format!("{start}{line}");
         } else {
             left_out += 1;
@@ -287,16 +300,36 @@ fn short_path(path: &str, home: &str) -> String {
     }
 }
 
-/// A prefilled issue holding exactly `text`, and nothing else about this PC.
-pub fn share_url(text: &str) -> String {
-    let body: String = text
-        .bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
-            _ => format!("%{b:02X}"),
-        })
-        .collect();
-    format!("{ISSUES}{body}")
+/// What a shared alert is called on GitHub.
+pub fn share_title(alert: &Alert) -> String {
+    // Room for the rest in the link, whatever the program is called.
+    alert_text(alert).heading.chars().take(100).collect()
+}
+
+/// A prefilled issue holding exactly `title` and `text`, and nothing else about this PC.
+pub fn share_url(title: &str, text: &str) -> String {
+    let encode = |s: &str| -> String {
+        s.bytes()
+            .map(|b| match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                    (b as char).to_string()
+                }
+                _ => format!("%{b:02X}"),
+            })
+            .collect()
+    };
+    format!("{ISSUES}{}&body={}", encode(title), encode(text))
+}
+
+/// What "This is expected" does, with the figures it goes by: three times what was seen.
+pub fn expected_text(alert: &Alert) -> String {
+    if is_about_volume(alert) {
+        let limit = size(alert.today.saturating_mul(REALERT_MULTIPLE));
+        return format!("This is expected\nStay quiet unless it writes more than about {limit} in a day");
+    }
+    let an_hour = alert.rewritten / u64::from(alert.hours.max(1));
+    let limit = size(an_hour.saturating_mul(REALERT_MULTIPLE));
+    format!("This is expected\nStay quiet about these files unless they get more than about {limit} an hour")
 }
 
 /// Fetch at most once a day, and never when turned off.
@@ -814,7 +847,7 @@ mod tests {
         a.places = vec![place];
         let with = share_body("{}", "WearWarden 9.8.7, Windows 26300.1", &a, "");
         assert!(
-            with.starts_with("{}\n\nWearWarden 9.8.7, Windows 26300.1\n"),
+            with.starts_with(&format!("{QUESTIONS}{{}}\n\nWearWarden 9.8.7, Windows 26300.1\n")),
             "{with}"
         );
         assert!(
@@ -839,14 +872,17 @@ mod tests {
         }
         a.rewrites.push(rewrite());
         let with = share_body("{}", "1.0.0", &a, "");
-        assert!(share_url(&with).len() <= LONGEST_LINK);
+        assert!(share_url(&share_title(&a), &with).len() <= LONGEST_LINK);
         assert!(with.contains("x.json"), "a short one still fits: {with}");
         assert!(with.contains("more"), "says that some are missing: {with}");
     }
     #[test]
     fn an_alert_without_files_has_no_list_of_them() {
         let text = share_body("{}", "1.0.0", &alert(vec![]), "");
-        assert_eq!(text, "{}\n\n1.0.0\nAlert: a.exe wrote 31 GB in a day");
+        assert_eq!(
+            text,
+            format!("{QUESTIONS}{{}}\n\n1.0.0\nAlert: a.exe wrote 31 GB in a day")
+        );
     }
     #[test]
     fn a_file_far_below_its_folder_does_not_give_the_user_away() {
@@ -873,7 +909,7 @@ mod tests {
         let mut a = alert(vec![rewrite()]);
         a.app.program = "\u{e9}".repeat(400);
         let text = share_body(&"\u{e9}".repeat(900), "1.0.0", &a, "");
-        assert!(share_url(&text).len() <= LONGEST_LINK);
+        assert!(share_url(&share_title(&a), &text).len() <= LONGEST_LINK);
     }
     #[test]
     fn a_shared_alert_says_why_it_was_raised() {
@@ -884,11 +920,20 @@ mod tests {
         assert!(text.contains("6 of 7") && text.contains("minimums"), "{text}");
     }
     #[test]
+    fn expected_says_from_when_it_is_heard_again() {
+        let mut a = alert(vec![]);
+        assert!(expected_text(&a).ends_with("more than about 93 GB in a day"));
+        (a.reason, a.rewriting, a.rewritten, a.hours) = (None, true, 6_000_000_000, 12);
+        assert!(expected_text(&a).ends_with("more than about 1.5 GB an hour"));
+        a.hours = 0;
+        assert!(expected_text(&a).contains("18 GB"), "nothing to divide by");
+    }
+    #[test]
     fn share_url_contains_only_the_shown_text() {
-        let url = share_url("a b&c=\"d\"\n");
+        let url = share_url("x y", "a b&c=\"d\"\n");
         assert_eq!(
             url,
-            "https://github.com/ALEX8642/wearwarden/issues/new?title=Signature&body=a%20b%26c%3D%22d%22%0A"
+            "https://github.com/ALEX8642/wearwarden/issues/new?title=x%20y&body=a%20b%26c%3D%22d%22%0A"
         );
     }
     #[test]

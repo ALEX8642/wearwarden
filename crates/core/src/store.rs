@@ -1,9 +1,8 @@
-use crate::sample::AppKey;
+use crate::{rules::REALERT_MULTIPLE, sample::AppKey};
 use rusqlite::{params, Connection, OptionalExtension, Result};
 use std::path::Path;
 
 pub const KEEP_DAYS: u32 = 90;
-const REALERT_MULTIPLE: u64 = 3;
 /// Keeps three times what is expected within what SQLite can hold.
 const MOST_EXPECTED: u64 = i64::MAX as u64 / REALERT_MULTIPLE;
 
