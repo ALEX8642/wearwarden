@@ -106,7 +106,7 @@ It takes at least 6 hours of use to notice rewriting, 5 days if it comes in shor
 
 - Daily write totals per program, kept 90 days, and which days were unusual; how much it rewrote in each of the last 24 hours of use; and on which
   of the last 7 days it rewrote 5 GB or more. These hold no file names. Only admins can read them. Alerts you have not answered are kept there too, with the paths of the
-  files and folders they name, and so are the files you marked as expected. To name files, the service sees the path of
+  files and folders they name, and so are the files you marked as expected and which known problems you were told about. To name files, the service sees the path of
   every file that is opened, and keeps the rest in memory only. File contents are never read.
 - The community list and update check are downloads you can turn off.
 - Error reports are the only thing the app sends itself. Automatic ones are off unless you say yes,
