@@ -255,7 +255,7 @@ pub fn notice_text(notice: &Notice) -> (String, String) {
         );
     }
     text.push(format!(
-        "This was measured in version {}. It can be less on your PC, and WearWarden raises an alert if it is a lot.",
+        "This was seen in version {}. It can be less on your PC, and WearWarden raises an alert if it is a lot.",
         p.measured
     ));
     if let Some(fix) = &p.fix {

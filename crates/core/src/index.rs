@@ -58,7 +58,7 @@ pub struct Problem {
     pub name: String,
     pub publisher: String,
     pub program: String,
-    /// The version it was measured in, as the program calls it.
+    /// The version it was seen in, as the program calls it.
     pub measured: String,
     /// The first version of the file `program` that has the problem, if earlier ones do not.
     #[serde(default)]
