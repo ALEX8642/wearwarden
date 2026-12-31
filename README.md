@@ -91,9 +91,9 @@ It is not code-signed, because certificates cost money, so Windows warns about a
 publisher. The SHA-256 of each installer is on its release page; compare it with
 `Get-FileHash` in PowerShell, or build it yourself.
 
-Some antivirus scanners flag the installer because it is new and not code-signed. When checked on 2026-12-30, 7 scanners
-on VirusTotal flagged 0.4.0, and BitDefender and Microsoft were not among them.
-[See the current result](https://www.virustotal.com/gui/file/3d7d162a60a4fac5bffca568937e7bc8febe3f2ba23323f8c5bf1eefc0215c20).
+Some antivirus scanners flag the installer because it is new and not code-signed. When checked on 2026-12-31, 3 scanners
+on VirusTotal flagged 0.5.1, and BitDefender and Microsoft were not among them.
+[See the current result](https://www.virustotal.com/gui/file/75496e9e60e2dfd5c9095165403ab74387f7a58d1287995bd927b4fdabfa1a81).
 If yours blocks it, please [tell me](https://github.com/ALEX8642/wearwarden/issues) which one and the name it gives.
 
 From 0.4.0 on, the app says when there is a new version and the tray menu links to it. To have updates install by
