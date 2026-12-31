@@ -66,7 +66,7 @@ pub fn alert(signed: bool) -> Alert {
             })
             .into_iter()
             .collect(),
-        fixed_in: None,
+        problem: None,
         a_day: Some(6_900_000_000),
     }
 }
@@ -92,7 +92,7 @@ pub fn ask(request: &Request) -> io::Result<Response> {
     Ok(match request {
         Request::GetAlerts => Response::Alerts(vec![alert(true)]),
         Request::GetStatus => Response::Status(Status {
-            version: "0.5.2".into(),
+            version: "0.6.0".into(),
             parts: ["trace", "pipe"].map(part).to_vec(),
             errors: Vec::new(),
             debug_log: None,

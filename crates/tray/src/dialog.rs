@@ -166,7 +166,9 @@ pub fn alert(alert: &Alert, ask: impl Fn(Request) -> Option<Response>, exclude: 
     let text = alert_text(alert);
     let expected = expected_text(alert);
     let mut buttons: Vec<(i32, &str)> = vec![(EXPECTED, &expected), (SNOOZE, "Snooze for a week")];
-    if !alert.known.is_empty() {
+    let known = alert.known.first().map(|k| &k.link);
+    let link = known.or(alert.problem.as_ref().map(|p| &p.link));
+    if link.is_some() {
         buttons.push((MORE, "Read more\nOpens the measurements on GitHub"));
     }
     // Unsigned programs are never shared or excluded.
@@ -218,8 +220,8 @@ pub fn alert(alert: &Alert, ask: impl Fn(Request) -> Option<Response>, exclude: 
         }
         SHARE => share(alert, ask),
         MORE => {
-            if let Some(known) = alert.known.first() {
-                open(&known.link);
+            if let Some(link) = link {
+                open(link);
             }
         }
         EXCLUDE => {

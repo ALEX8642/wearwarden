@@ -28,15 +28,17 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 const RELEASE: &str = "https://github.com/ALEX8642/wearwarden/releases/tag/v";
 const POLL: Duration = Duration::from_secs(30);
 
-fn notify(text: &str) {
-    if Toast::new("WearWarden")
+/// Whether Windows took it.
+fn notify(text: &str) -> bool {
+    let failed = Toast::new("WearWarden")
         .title("WearWarden")
         .text1(text)
         .show()
-        .is_err()
-    {
+        .is_err();
+    if failed {
         recorder::fault(Code::Notify, None);
     }
+    !failed
 }
 
 fn icon(state: TrayState) -> Icon {
@@ -277,20 +279,25 @@ pub fn run() {
             // Not an alert, so the icon stays as it is.
             notices = status.map(|s| s.notices).unwrap_or_default();
             for new in notices.iter().filter(|n| n.new) {
-                notify(&wearwarden_core::present::notice_sentence(new));
-                ask(Request::Told {
-                    id: new.problem.id(),
-                    read: false,
-                });
+                if notify(&wearwarden_core::present::notice_sentence(new)) {
+                    ask(Request::Told {
+                        id: new.problem.id(),
+                        read: false,
+                    });
+                }
             }
             open_alerts.set_text(format!("Alerts ({})", found.len() + notices.len()));
             let new: Vec<_> = found.iter().filter(|a| announced.insert(a.id)).collect();
             // After a restart, all that is still unanswered comes at once.
             match new[..] {
-                [_, _, _, ..] => notify(&format!("{} alerts are waiting for an answer.", new.len())),
-                _ => new
-                    .iter()
-                    .for_each(|a| notify(&wearwarden_core::present::alert_sentence(a))),
+                [_, _, _, ..] => {
+                    notify(&format!("{} alerts are waiting for an answer.", new.len()));
+                }
+                _ => {
+                    for alert in new {
+                        notify(&wearwarden_core::present::alert_sentence(alert));
+                    }
+                }
             }
         }
         let Ok(event) = MenuEvent::receiver().try_recv() else {

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (alpha)
 - If a program on the [list of known heavy writers](docs/known-heavy-writers.md) runs on your PC, WearWarden tells you
   once: what it does and what you can do. Once a version that solves the problem is listed, it tells you to update,
   unless you already have. The check happens on your PC.

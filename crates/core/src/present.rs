@@ -212,12 +212,26 @@ pub fn alert_text(alert: &Alert) -> AlertText {
             body.push(format!("What that costs: {cost}"));
         }
     }
-    if let Some(version) = &alert.fixed_in {
-        body.push(format!(
-            "\nA known problem of this program is solved in version {version}. Update it to get the fix."
-        ));
+    let mut help = alert.known.iter().any(|k| k.fix.is_some());
+    if let Some(problem) = &alert.problem {
+        // What is known about the files says it better.
+        if alert.known.is_empty() {
+            body.push(format!(
+                "\nThis is a known problem of {}. {}",
+                problem.name, problem.what
+            ));
+        }
+        if let Some(version) = &problem.fixed_in {
+            body.push(format!(
+                "\nA known problem of this program is solved in version {version}. Update it to get the fix."
+            ));
+            help = true;
+        } else if let Some(fix) = problem.fix.as_ref().filter(|_| !help) {
+            body.push(format!("What you can do: {fix}"));
+            help = true;
+        }
     }
-    if alert.rewriting && alert.fixed_in.is_none() && !alert.known.iter().any(|k| k.fix.is_some()) {
+    if alert.rewriting && !help {
         body.push(advice(alert).into());
     }
     let paths: Vec<&str> = alert.rewrites.iter().map(|r| r.path.as_str()).collect();
@@ -647,7 +661,7 @@ mod tests {
             days: 0,
             at_least: false,
             known: vec![],
-            fixed_in: None,
+            problem: None,
             a_day: None,
         }
     }
@@ -795,6 +809,26 @@ mod tests {
         );
         assert!(!text.contains("Uninstall"));
         assert!(notice_sentence(&notice).contains("version 1.6 solves it"));
+    }
+    #[test]
+    fn an_alert_says_what_is_known_of_its_program() {
+        let mut a = alert(vec![]);
+        let mut problem = crate::index::Index::shipped().problems.pop().unwrap();
+        assert_eq!(problem.name, "Filen");
+        a.problem = Some(problem.clone());
+        let body = alert_text(&a).body;
+        assert!(
+            body.contains("known problem of Filen. About once a minute"),
+            "{body}"
+        );
+        assert!(body.contains("What you can do: Pause syncs"), "{body}");
+        problem.fixed_in = Some("4.0".into());
+        a.problem = Some(problem);
+        let body = alert_text(&a).body;
+        assert!(
+            body.contains("solved in version 4.0") && !body.contains("Pause"),
+            "{body}"
+        );
     }
     #[test]
     fn a_known_program_is_explained_with_what_changing_it_costs() {

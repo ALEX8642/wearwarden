@@ -3,7 +3,7 @@
 use crate::diag::Code;
 use crate::{
     guard::redact_other_users,
-    index::{parse_index, Exclusions, Explanation, Index},
+    index::{parse_index, Exclusions, Explanation, Index, Problem},
     meter::Rewritten,
     paths::known_folders,
     places::{Place, Places},
@@ -79,10 +79,9 @@ pub struct Alert {
     /// What the community list says about these files. Filled in when asked for, never saved.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub known: Vec<Explanation>,
-    /// The version that solves a known problem of this program, if it has an earlier one. Filled in when
-    /// asked for, never saved.
+    /// The known problem of this program in the version it has. Filled in when asked for, never saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fixed_in: Option<String>,
+    pub problem: Option<Problem>,
     /// What it writes in a day of 24 hours, as far as is known now. Filled in when asked for, never saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub a_day: Option<u64>,
@@ -205,6 +204,8 @@ pub struct Engine {
     listed: HashMap<AppKey, Option<String>>,
     /// Known problems the user was told of, and whether they have read about them.
     told: BTreeMap<String, bool>,
+    /// The known problem each alert named when the user last got it. The list can change after that.
+    shown: HashMap<u64, String>,
     /// The profile folder of the user alerts are shown to.
     profile: Option<String>,
     saves: u64,
@@ -233,6 +234,7 @@ impl Engine {
             versions: HashMap::new(),
             listed: HashMap::new(),
             told: BTreeMap::new(),
+            shown: HashMap::new(),
             profile: None,
             saves: 0,
             fault: Cell::new(None),
@@ -457,7 +459,7 @@ impl Engine {
                 days: if rewriting { days } else { 0 },
                 at_least: self.window.is_partial(),
                 known: Vec::new(),
-                fixed_in: None,
+                problem: None,
                 a_day: None,
             });
         }
@@ -612,8 +614,7 @@ impl Engine {
         for alert in &mut alerts {
             alert.known = self.index.known(&alert.app, &alert.rewrites);
             let version = self.listed.get(&alert.app).and_then(|v| v.as_deref());
-            let problem = self.index.problem(&alert.app, version);
-            alert.fixed_in = problem.and_then(|p| p.fixed_in.clone());
+            alert.problem = self.index.problem(&alert.app, version).cloned();
             alert.a_day = Some(self.a_day(alert));
             for place in &mut alert.places {
                 let hide = |path: &str| redact_other_users(path, self.profile.as_deref());
@@ -674,7 +675,14 @@ impl Engine {
 
     pub fn handle(&mut self, request: Request, day: u32) -> Response {
         match request {
-            Request::GetAlerts => Response::Alerts(self.visible_alerts()),
+            Request::GetAlerts => {
+                let alerts = self.visible_alerts();
+                let named = alerts
+                    .iter()
+                    .filter_map(|a| Some((a.id, a.problem.as_ref()?.id())));
+                self.shown = named.collect();
+                Response::Alerts(alerts)
+            }
             Request::Expected(id) => {
                 let alert = self.alerts.iter().find(|a| a.id == id).cloned();
                 let before = (self.window.clone(), self.raised.clone(), self.habits.clone());
@@ -760,10 +768,9 @@ impl Engine {
         };
         let alert = self.alerts.remove(at);
         if self.save_with(|store| act(store, &alert)) {
-            // The alert said what is known about the program, so there is no need to repeat it.
-            let version = self.listed.get(&alert.app).and_then(|v| v.as_deref());
-            if let Some(id) = self.index.problem(&alert.app, version).map(|p| p.id()) {
-                self.tell(id, true);
+            // The alert said it, so there is no need to repeat it.
+            if let Some(problem) = self.shown.remove(&id) {
+                self.tell(problem, true);
             }
             return Response::Ok;
         }
@@ -1661,10 +1668,24 @@ mod tests {
         let Response::Alerts(alerts) = e.handle(Request::GetAlerts, 10) else {
             panic!()
         };
-        assert_eq!(alerts[0].fixed_in.as_deref(), Some("2.0"));
+        let problem = alerts[0].problem.as_ref().unwrap();
+        assert_eq!(problem.fixed_in.as_deref(), Some("2.0"));
         assert!(e.notices().is_empty());
         e.handle(Request::Dismiss(alerts[0].id), 10);
         assert!(e.notices().is_empty(), "the alert said it");
+    }
+    #[test]
+    fn a_fix_listed_while_an_alert_is_open_is_still_told() {
+        let mut e = open(vec![]);
+        e.handle(list(""), 10);
+        e.runs(app("a.exe"), Some("1.0.0.0".into()));
+        e.tick(10, 240, vec![wrote("a.exe", 60 * GB)], &mut |_| Facts::default());
+        let Response::Alerts(alerts) = e.handle(Request::GetAlerts, 10) else {
+            panic!()
+        };
+        e.handle(list(r#""fixed_in":"2.0","#), 10);
+        e.handle(Request::Snooze(alerts[0].id), 10);
+        assert_eq!(e.notices().len(), 1);
     }
 
     #[test]

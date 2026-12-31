@@ -19,6 +19,7 @@ http
     }
     const request = new Request(`http://${host}/`, {
       method: req.method,
+      headers: { 'Content-Type': req.headers['content-type'] ?? '' },
       body: ['GET', 'HEAD'].includes(req.method) ? undefined : Buffer.concat(chunks),
     });
     const response = await handle(request, { REPO: 'local/test', GITHUB_TOKEN: 'none' }, github.fetch);
