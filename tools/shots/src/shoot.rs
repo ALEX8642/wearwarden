@@ -149,6 +149,7 @@ pub fn run() {
             "Cancel",
         );
     });
+    shot("first-start", None, &|| app::show_running(true));
     shot("consent", None, &|| {
         app::ask_about_reports(&Mutex::new(settings::Settings::default()))
     });

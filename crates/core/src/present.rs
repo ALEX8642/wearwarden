@@ -2,6 +2,8 @@
 use crate::engine::Alert;
 use crate::{
     diag::Entry,
+    paths::known_folders,
+    places::Place,
     protocol::Status,
     rules::{REWRITING_HOURS, REWRITING_TOTAL},
     wear::{share_a_year, wear, Wear},
@@ -9,7 +11,8 @@ use crate::{
 
 const ISSUES: &str = "https://github.com/ALEX8642/wearwarden/issues/new?title=Signature&body=";
 
-pub const SHARE_WARNING: &str = "Submitting on GitHub is public and linked to your account.";
+pub const SHARE_WARNING: &str =
+    "Submitting on GitHub is public and linked to your account. You can change the text there first.";
 
 pub fn size(bytes: u64) -> String {
     let (unit, scale) = match bytes {
@@ -86,6 +89,15 @@ fn verdict(alert: &Alert, a_day: u64) -> String {
         text += "\nIt is still wasted, so it is worth reporting to whoever makes the program.";
     }
     text + "\n"
+}
+
+/// The file that got most of what went to a folder, if one did.
+fn mostly(place: &Place, file: &str) -> String {
+    if place.file_written > place.written / 2 {
+        format!(", mostly {file}")
+    } else {
+        String::new()
+    }
 }
 
 /// What to do about rewriting when no way to stop it is known.
@@ -169,11 +181,7 @@ pub fn alert_text(alert: &Alert) -> AlertText {
         body.push("\nWhere most of it went:".into());
     }
     for p in &alert.places {
-        let mostly = if p.file_written > p.written / 2 {
-            format!(", mostly {}", p.file)
-        } else {
-            String::new()
-        };
+        let mostly = mostly(p, &p.file);
         body.push(format!("  \u{2022}  {}: {}{mostly}", p.folder, size(p.written)));
     }
     for known in &alert.known {
@@ -198,6 +206,84 @@ pub fn alert_text(alert: &Alert) -> AlertText {
         heading,
         body: body.join("\n"),
         paths: paths.join("\n"),
+    }
+}
+
+/// Windows may cut off a longer one.
+const LONGEST_LINK: usize = 2_000;
+
+/// `text` from the service, what it was seen with, why there is an alert, and its files and folders:
+/// without them nobody can tell what a program was writing. The user's folder goes by its general name.
+pub fn share_body(text: &str, seen_with: &str, alert: &Alert, home: &str) -> String {
+    let mut body = format!("{text}\n\n{seen_with}\nAlert: {}", alert_text(alert).heading);
+    if alert.rewritten > 0 {
+        body += &format!(
+            "\nRewritten in 24 hours of use: {}, in {} of those hours",
+            size(alert.rewritten),
+            alert.hours
+        );
+    }
+    if alert.days > 0 {
+        body += &format!("\nDays with a lot of rewriting: {} of 7", alert.days);
+    }
+    if alert.at_least {
+        body += "\nSome writes were missed, so the amounts are minimums.";
+    }
+    let files = alert.rewrites.iter().map(|r| {
+        format!(
+            "{}: {} into the same {}",
+            short_path(&r.path, home),
+            size(r.written),
+            size(r.size)
+        )
+    });
+    let folders = alert.places.iter().map(|p| {
+        let folder = short_path(&p.folder, home);
+        // The file can be further down, in a folder with the user's name.
+        let file = short_path(&format!("{}{}", p.folder, p.file), home);
+        let mostly = mostly(p, file.strip_prefix(&folder).unwrap_or(&file));
+        format!("{folder}: {}{mostly}", size(p.written))
+    });
+    // Unusually long names, which leave no room for more.
+    while share_url(&body).len() > LONGEST_LINK - 60 {
+        body.pop();
+    }
+    let mut left_out = 0;
+    let more = |n: usize| format!("\nand {n} more");
+    for (n, line) in files.chain(folders).enumerate() {
+        let start = if n == left_out {
+            "\n\nFiles and folders:\n"
+        } else {
+            "\n"
+        };
+        // Always leaves room to say how many are missing.
+        if share_url(&format!("{body}{start}{line}{}", more(usize::MAX))).len() <= LONGEST_LINK {
+            body += &format!("{start}{line}");
+        } else {
+            left_out += 1;
+        }
+    }
+    if left_out > 0 {
+        body += &more(left_out);
+    }
+    body
+}
+
+/// The path with `%LOCALAPPDATA%` and the like in place of folders that hold a user name.
+fn short_path(path: &str, home: &str) -> String {
+    let start = |folder: &str| {
+        path.get(..folder.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(folder))
+    };
+    // The user's folder can be somewhere else than in Users.
+    let known = known_folders(path)
+        .into_iter()
+        .chain((!home.is_empty()).then(|| (home.trim_end_matches('\\').to_string(), "%USERPROFILE%")))
+        .filter(|(folder, _)| start(folder) && path[folder.len()..].starts_with('\\'))
+        .max_by_key(|(folder, _)| folder.len());
+    match known {
+        Some((folder, token)) => format!("{token}{}", &path[folder.len()..]),
+        None => path.into(),
     }
 }
 
@@ -433,7 +519,7 @@ mod tests {
         let (heading, _, well) = status_text(None, &[]);
         assert!(heading.contains("not answering") && !well);
     }
-    use crate::{engine::Alert, places::Place, rules::Reason, sample::AppKey, window::Rewrite};
+    use crate::{engine::Alert, rules::Reason, sample::AppKey, window::Rewrite};
 
     fn alert(rewrites: Vec<Rewrite>) -> Alert {
         Alert {
@@ -716,6 +802,86 @@ mod tests {
         assert!(tip.contains("1.2 of 2 GB, 4 of 6 hours"), "{tip}");
         // Windows cuts it off after this.
         assert!(tip.encode_utf16().count() < 128, "{tip}");
+    }
+    #[test]
+    fn a_shared_alert_names_its_files_but_not_the_user() {
+        let mut a = alert(vec![Rewrite {
+            path: r"C:\Users\jsmith\AppData\Local\Acme\Default\History".into(),
+            ..rewrite()
+        }]);
+        let mut place = Place::new(r"C:\Users\jsmith\AppData\Local\Acme\Cache\data_1", 20_000_000_000);
+        place.written = 25_000_000_000;
+        a.places = vec![place];
+        let with = share_body("{}", "WearWarden 9.8.7, Windows 26300.1", &a, "");
+        assert!(
+            with.starts_with("{}\n\nWearWarden 9.8.7, Windows 26300.1\n"),
+            "{with}"
+        );
+        assert!(
+            with.contains(r"%LOCALAPPDATA%\Acme\Default\History: 30 GB into the same 40 MB"),
+            "{with}"
+        );
+        assert!(
+            with.contains(r"%LOCALAPPDATA%\Acme\Cache\: 25 GB, mostly data_1"),
+            "{with}"
+        );
+        assert!(!with.contains("jsmith"), "{with}");
+    }
+    #[test]
+    fn a_shared_alert_fits_in_a_link() {
+        let name = "\u{e9}".repeat(150);
+        let mut a = alert(vec![]);
+        for n in 0..50 {
+            a.rewrites.push(Rewrite {
+                path: format!(r"C:\ProgramData\{n}\{name}"),
+                ..rewrite()
+            });
+        }
+        a.rewrites.push(rewrite());
+        let with = share_body("{}", "1.0.0", &a, "");
+        assert!(share_url(&with).len() <= LONGEST_LINK);
+        assert!(with.contains("x.json"), "a short one still fits: {with}");
+        assert!(with.contains("more"), "says that some are missing: {with}");
+    }
+    #[test]
+    fn an_alert_without_files_has_no_list_of_them() {
+        let text = share_body("{}", "1.0.0", &alert(vec![]), "");
+        assert_eq!(text, "{}\n\n1.0.0\nAlert: a.exe wrote 31 GB in a day");
+    }
+    #[test]
+    fn a_file_far_below_its_folder_does_not_give_the_user_away() {
+        let mut place = Place::new(r"C:\Users\x", 9_000_000_000);
+        place.file = r"jsmith\AppData\Local\Acme\x.db".into();
+        let mut a = alert(vec![]);
+        a.places = vec![place];
+        let text = share_body("{}", "1.0.0", &a, "");
+        assert!(!text.contains("jsmith"), "{text}");
+        assert!(text.contains(r"mostly %LOCALAPPDATA%\Acme\x.db"), "{text}");
+    }
+    #[test]
+    fn a_user_folder_in_an_unusual_place_is_not_shown_either() {
+        let mut a = alert(vec![rewrite()]);
+        a.rewrites[0].path = r"D:\Profiles\jsmith\x.db".into();
+        let text = share_body("{}", "1.0.0", &a, r"D:\Profiles\JSmith");
+        assert!(
+            text.contains(r"%USERPROFILE%\x.db") && !text.contains("jsmith"),
+            "{text}"
+        );
+    }
+    #[test]
+    fn even_very_long_names_fit_in_a_link() {
+        let mut a = alert(vec![rewrite()]);
+        a.app.program = "\u{e9}".repeat(400);
+        let text = share_body(&"\u{e9}".repeat(900), "1.0.0", &a, "");
+        assert!(share_url(&text).len() <= LONGEST_LINK);
+    }
+    #[test]
+    fn a_shared_alert_says_why_it_was_raised() {
+        let mut a = alert(vec![]);
+        (a.rewritten, a.hours, a.days, a.at_least) = (7_000_000_000, 5, 6, true);
+        let text = share_body("{}", "1.0.0", &a, "");
+        assert!(text.contains("7 GB, in 5 of those hours"), "{text}");
+        assert!(text.contains("6 of 7") && text.contains("minimums"), "{text}");
     }
     #[test]
     fn share_url_contains_only_the_shown_text() {

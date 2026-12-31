@@ -1,7 +1,12 @@
 # Changelog
 
-## 0.5.0 (alpha)
-WearWarden looks for writing that lasts or comes back. Both changes follow from that.
+## 0.5.1 (alpha)
+There was no 0.5.0.
+- Sharing an alert includes the names of the files and folders, why it was raised, and the WearWarden and Windows
+  versions, because without them nobody could tell what a program was writing. You see all of it first and can change it
+  on GitHub before you submit.
+- The first start says that WearWarden is running and where to find it. Starting it again says so too, instead of adding
+  a second icon.
 - New: a program that rewrites the same files in short bursts, at least 5 GB a day on 5 of the last 7 days, gets an
   alert. WearWarden cannot tell whether that is waste or work the program has to do, and the alert says so.
 - "Writes far more than usual" waits for a second such day within a week, so one large job stays quiet. More than 50 GB in

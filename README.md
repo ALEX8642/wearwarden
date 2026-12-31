@@ -65,7 +65,7 @@ default settings, next to programs that write in a known way. Shown is how long 
 **Why WearWarden ignores the 24 GB burst, and will go on doing so.** It looks for patterns that last. One such burst uses
 about 0.004% of a typical 1 TB drive's rated life, and from outside it looks the same as work a program has to do now
 and then, such as rebuilding its database. An alert would mostly be a false alarm. If it goes on past 50 GB in a day you
-hear about it, and since 0.5.0 also if it comes back on most days. If you want to know about every burst, SSDGuard was the fastest.
+hear about it, and since 0.5.1 also if it comes back on most days. If you want to know about every burst, SSDGuard was the fastest.
 
 Read this with care:
 - It is one test on one virtual machine, by the maker of one of the tools. A virtual disk may affect some of them. I do not know why SSD
@@ -116,7 +116,7 @@ It takes at least 6 hours of use to notice rewriting, 5 days if it comes in shor
   `%APPDATA%\WearWarden\reports`.
 - Reports go through a small relay (`relay/`) to a private list only the maintainer reads. The relay
   uses your IP address to limit floods and does not put it in the report.
-- Sharing a signature is manual, one program at a time, and shows the exact text first.
+- Sharing an alert is manual, one program at a time, and shows the exact text first. It names the files and folders.
   **A GitHub submission is public and linked to your account.**
 
 The whole of it: [PRIVACY.md](PRIVACY.md), which the installer also shows.

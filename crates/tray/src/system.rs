@@ -2,14 +2,66 @@
 use std::{path::PathBuf, time::SystemTime};
 use windows_sys::{
     Wdk::System::SystemServices::RtlGetVersion,
-    Win32::System::{Services::*, SystemInformation::OSVERSIONINFOW},
+    Win32::{
+        Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE},
+        System::{
+            Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD},
+            Services::*,
+            SystemInformation::OSVERSIONINFOW,
+            Threading::CreateMutexW,
+        },
+    },
 };
+
+/// Tells a tray that it takes over from one that is about to end.
+pub const UPDATED: &str = "--updated";
+
+pub struct Only(HANDLE);
+
+impl Drop for Only {
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// `None` if this user already has a tray on this desktop. The name exists as long as any tray holds it, so
+/// one that takes over does not have to wait for the old one.
+pub fn only_one(updated: bool) -> Option<Only> {
+    let name: Vec<u16> = r"Local\WearWarden.Tray".encode_utf16().chain([0]).collect();
+    unsafe {
+        let only = Only(CreateMutexW(std::ptr::null(), 0, name.as_ptr()));
+        let taken = GetLastError() == ERROR_ALREADY_EXISTS;
+        (!taken || updated).then_some(only)
+    }
+}
 
 pub fn windows_build() -> u32 {
     let mut info: OSVERSIONINFOW = unsafe { std::mem::zeroed() };
     info.dwOSVersionInfoSize = std::mem::size_of::<OSVERSIONINFOW>() as u32;
     unsafe { RtlGetVersion(&mut info) };
     info.dwBuildNumber
+}
+
+/// The build and its update, such as 26300.10251.
+pub fn windows_version() -> String {
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain([0]).collect() };
+    let mut update = 0u32;
+    let mut bytes = std::mem::size_of_val(&update) as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            wide(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion").as_ptr(),
+            wide("UBR").as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&mut update as *mut u32).cast(),
+            &mut bytes,
+        )
+    };
+    match status {
+        0 => format!("{}.{update}", windows_build()),
+        _ => windows_build().to_string(),
+    }
 }
 
 /// Why the service might not be answering: its exit code if it stopped, else its state.
@@ -50,6 +102,6 @@ impl Installed {
             return false;
         };
         let now = std::fs::metadata(path).and_then(|m| m.modified());
-        now.is_ok_and(|now| now != *before) && std::process::Command::new(path).spawn().is_ok()
+        now.is_ok_and(|now| now != *before) && std::process::Command::new(path).arg(UPDATED).spawn().is_ok()
     }
 }

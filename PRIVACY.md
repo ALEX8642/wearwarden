@@ -21,7 +21,7 @@ Error reports. Automatic ones are off unless you say yes when the app asks. They
 
 Reports go through a relay run by the maintainer on Cloudflare, which uses your IP address to limit floods and does not put it in the report. They are stored on GitHub in a private list only the maintainer reads.
 
-Sharing a program with other users. Only when you choose it, one program at a time. It opens a GitHub page with the text filled in, and nothing is sent until you submit it there. What you submit is public and linked to your GitHub account.
+Sharing a program with other users. Only when you choose it, one program at a time. It holds the program's name, publisher and version, rounded figures for how much it writes, the WearWarden and Windows versions, why the alert was raised, and the names, sizes and amounts of the files and folders in the alert. The name of your Windows user folder is replaced, but other names are not, so the app shows everything first. It then opens a GitHub page with the text filled in, where you can change it. GitHub gets the text when that page opens, but nobody else can see it until you submit it. What you submit is public and linked to your GitHub account.
 
 ## Others involved
 
