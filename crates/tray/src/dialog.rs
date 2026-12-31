@@ -244,15 +244,21 @@ fn share(alert: &Alert, ask: impl Fn(Request) -> Option<Response>) {
         "Open GitHub",
         "Cancel",
     ) {
-        open(&share_url(&share_title(alert), &text));
-        answer(Request::Snooze(alert.id), ask);
+        if open(&share_url(&share_title(alert), &text)) {
+            answer(Request::Snooze(alert.id), ask);
+        } else {
+            info(
+                "GitHub could not be opened",
+                "Windows found no browser to open it with. The alert is still there.",
+            );
+        }
     }
 }
 
-/// Open a link or folder with whatever Windows uses for it.
-pub fn open(target: &str) {
+/// Open a link or folder with whatever Windows uses for it. Whether that worked.
+pub fn open(target: &str) -> bool {
     let (verb, target) = (wide("open"), wide(target));
-    unsafe {
+    let result = unsafe {
         ShellExecuteW(
             ptr::null_mut(),
             verb.as_ptr(),
@@ -262,4 +268,6 @@ pub fn open(target: &str) {
             1,
         )
     };
+    // Up to 32 is an error.
+    result as usize > 32
 }

@@ -321,15 +321,24 @@ pub fn share_url(title: &str, text: &str) -> String {
     format!("{ISSUES}{}&body={}", encode(title), encode(text))
 }
 
-/// What "This is expected" does, with the figures it goes by: three times what was seen.
+/// What "This is expected" does, and from when it is heard again.
 pub fn expected_text(alert: &Alert) -> String {
     if is_about_volume(alert) {
         let limit = size(alert.today.saturating_mul(REALERT_MULTIPLE));
         return format!("This is expected\nStay quiet unless it writes more than about {limit} in a day");
     }
-    let an_hour = alert.rewritten / u64::from(alert.hours.max(1));
-    let limit = size(an_hour.saturating_mul(REALERT_MULTIPLE));
-    format!("This is expected\nStay quiet about these files unless they get more than about {limit} an hour")
+    // Each file has a limit of its own.
+    let more = match &alert.rewrites[..] {
+        [file] => {
+            let an_hour = file.written / u64::from(file.hours.max(1));
+            format!(
+                "this one gets more than about {} an hour",
+                size(an_hour.saturating_mul(REALERT_MULTIPLE))
+            )
+        }
+        _ => "one of these gets three times what it says above".into(),
+    };
+    format!("This is expected\nStay quiet unless it is other files, or {more}")
 }
 
 /// Fetch at most once a day, and never when turned off.
@@ -923,10 +932,13 @@ mod tests {
     fn expected_says_from_when_it_is_heard_again() {
         let mut a = alert(vec![]);
         assert!(expected_text(&a).ends_with("more than about 93 GB in a day"));
-        (a.reason, a.rewriting, a.rewritten, a.hours) = (None, true, 6_000_000_000, 12);
-        assert!(expected_text(&a).ends_with("more than about 1.5 GB an hour"));
-        a.hours = 0;
-        assert!(expected_text(&a).contains("18 GB"), "nothing to divide by");
+        (a.reason, a.rewriting) = (None, true);
+        a.rewrites = vec![rewrite()];
+        assert!(expected_text(&a).ends_with("other files, or this one gets more than about 15 GB an hour"));
+        a.rewrites[0].hours = 0;
+        assert!(expected_text(&a).contains("90 GB"), "nothing to divide by");
+        a.rewrites.push(rewrite());
+        assert!(expected_text(&a).ends_with("or one of these gets three times what it says above"));
     }
     #[test]
     fn share_url_contains_only_the_shown_text() {

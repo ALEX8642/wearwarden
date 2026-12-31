@@ -3,7 +3,7 @@
 ## 0.5.2 (alpha)
 - Reporting an alert on GitHub also snoozes it for a week, so it needs no second answer.
 - The report starts with two questions for you to answer, and its title names the program.
-- "This is expected" says how much the program may write before you hear about it again.
+- "This is expected" says when you will hear about the program again.
 
 ## 0.5.1 (alpha)
 There was no 0.5.0.
