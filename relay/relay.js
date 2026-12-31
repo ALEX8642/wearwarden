@@ -3,7 +3,7 @@ export const CODES = [
   'panic', 'unclean-stop', 'trace', 'pipe', 'save', 'history', 'update', 'config', 'data-folder',
   'service-unreachable', 'download', 'settings', 'notify', 'send',
 ];
-const LIMIT_BYTES = 16384;
+const LIMIT_BYTES = 40960;
 const NEW_PER_DAY = 20;
 
 const LOCATION = /^(crates\/(core|service|tray)\/[a-z0-9_/]{1,60}\.rs:\d{1,6}|dependency|start|unknown)$/;
@@ -18,20 +18,29 @@ const fault = {
   count: whole,
 };
 const head = {
-  kind: match(/^(auto|manual)$/),
+  kind: match(/^(auto|manual|alert)$/),
   version: match(/^\d{1,3}\.\d{1,3}\.\d{1,3}$/),
   windows_build: whole,
 };
+const text = (most) => (v) => typeof v === 'string' && [...v].length <= most;
 const list = (shape) => (v) => Array.isArray(v) && v.length <= 20 && v.every((x) => fits(x, shape));
 const shapes = {
   auto: { ...head, ...fault },
   manual: {
     ...head,
-    description: (v) => typeof v === 'string' && [...v].length <= 2000,
+    description: text(2000),
     parts: list({ name: match(/^[a-z ]{1,20}$/), ok: (v) => typeof v === 'boolean' }),
     errors: list(fault),
     // The app writes only "time words number", so nothing else is accepted.
     debug_log: (v) => v === null || (typeof v === 'string' && v.split('\n').every((l) => l === '' || /^\d+ [a-z ]{1,40} \d+$/.test(l))),
+  },
+  // An alert about some other program, sent by a person who saw all of it.
+  alert: {
+    ...head,
+    program: match(/^[^\p{Cc}]{1,100}$/u),
+    description: text(2000),
+    contact: text(200),
+    details: text(8000),
   },
 };
 
@@ -64,6 +73,16 @@ function manualBody(r) {
     'Parts:', ...r.parts.map((p) => `- ${p.name}: ${p.ok ? 'working' : 'not working'}`), '',
     'Errors:', ...(r.errors.length ? r.errors.map(line) : ['- none']),
     ...(r.debug_log ? ['', 'Debug log:', '', quote(r.debug_log)] : []),
+  ].join('\n');
+}
+
+function alertBody(r) {
+  const said = (v) => quote(v.replace(HIDDEN, '') || '(nothing written)');
+  return [
+    about(r), '',
+    'What the user says:', '', said(r.description), '',
+    'Contact:', '', said(r.contact), '',
+    'Details:', '', said(r.details),
   ].join('\n');
 }
 
@@ -111,7 +130,9 @@ export async function handle(request, env, fetch) {
     const title =
       report.kind === 'auto'
         ? `[auto] ${report.version}: ${report.code} at ${report.location}`
-        : `[report] ${report.version}, Windows ${report.windows_build}`;
+        : report.kind === 'alert'
+          ? `[alert] ${report.program.replace(HIDDEN, '')}`
+          : `[report] ${report.version}, Windows ${report.windows_build}`;
     if (report.kind === 'auto') {
       const same = (await github('?state=all&labels=auto&per_page=100')).find((i) => i.title === title);
       if (same) {
@@ -124,7 +145,7 @@ export async function handle(request, env, fetch) {
     if (recent.filter((i) => Date.parse(i.created_at) > since).length >= NEW_PER_DAY) return reply(429, 'full for today');
     await github('', 'POST', {
       title,
-      body: report.kind === 'auto' ? autoBody(report, 1) : manualBody(report),
+      body: report.kind === 'auto' ? autoBody(report, 1) : report.kind === 'alert' ? alertBody(report) : manualBody(report),
       labels: [report.kind],
     });
     return reply(201, 'filed');

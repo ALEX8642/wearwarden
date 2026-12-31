@@ -4,6 +4,8 @@
 - If a program on the [list of known heavy writers](docs/known-heavy-writers.md) runs on your PC, WearWarden tells you
   once: what it does and what you can do. Once a version that solves the problem is listed, it tells you to update,
   unless you already have. The check happens on your PC.
+- An alert can be reported without a GitHub account: "Send a report" goes to a private list only the maintainer reads. You
+  see all of it first, and can add what you were doing and how to reach you.
 
 ## 0.5.2 (alpha)
 - Reporting an alert on GitHub also snoozes it for a week, so it needs no second answer.

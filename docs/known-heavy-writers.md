@@ -9,7 +9,7 @@ user say so. None of it is a verdict on the company.
 | [Filen](#filen), cloud sync | About 5 GB an hour for one user | [Reported by a user](https://github.com/ALEX8642/wearwarden/issues/25), who says Filen is working on a fix | |
 | [Firefox](#firefox-162002) | Saves your open tabs every 15 seconds | By design, and there is a setting | |
 
-Found another one? [Open an issue](https://github.com/ALEX8642/wearwarden/issues/new), or use "Report on GitHub" in a WearWarden alert.
+Found another one? [Open an issue](https://github.com/ALEX8642/wearwarden/issues/new), or use "Send a report" in a WearWarden alert, which needs no account.
 
 ## Rules
 - Each program with an open problem has an issue, where measurements, reports and answers are collected. This page is the

@@ -1,16 +1,17 @@
 //! Windows' own dialogs: an alert with its choices, sharing, questions and messages.
 use crate::{
     form::{shield, wide},
-    system,
+    report_window, system,
 };
 use std::{mem, ptr};
 use wearwarden_core::{
     engine::Alert,
     present::{
-        alert_text, expected_text, is_about_volume, notice_text, share_body, share_title, share_url, size,
-        SHARE_WARNING,
+        alert_text, expected_text, is_about_volume, notice_text, share_body, share_details, share_title,
+        share_url, size, SHARE_WARNING,
     },
     protocol::{Notice, Request, Response},
+    report::fit_details,
 };
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
@@ -24,6 +25,7 @@ const EXCLUDE: i32 = 104;
 const YES: i32 = 105;
 const NO: i32 = 106;
 const MORE: i32 = 107;
+const SEND: i32 = 108;
 
 #[derive(Default)]
 struct Dialog<'a> {
@@ -176,8 +178,12 @@ pub fn alert(alert: &Alert, ask: impl Fn(Request) -> Option<Response>, exclude: 
             ));
         }
         buttons.push((
+            SEND,
+            "Send a report\u{2026}\nPrivate, no account needed. You see all of it first. Also snoozes this for a week",
+        ));
+        buttons.push((
             SHARE,
-            "Report on GitHub\u{2026}\nShows the report first. Opening GitHub also snoozes this for a week",
+            "Discuss on GitHub\u{2026}\nPublic, with your own account. You see all of it first. Also snoozes this for a week",
         ));
     }
     let footer = alert.drive_total.map_or(String::new(), |total| {
@@ -200,6 +206,16 @@ pub fn alert(alert: &Alert, ask: impl Fn(Request) -> Option<Response>, exclude: 
     match choice {
         EXPECTED => answer(Request::Expected(alert.id), ask),
         SNOOZE => answer(Request::Snooze(alert.id), ask),
+        SEND => {
+            if let Some((text, seen_with, home)) = to_share(alert, &ask) {
+                if report_window::alert(
+                    alert,
+                    &fit_details(&share_details(&text, &seen_with, alert, &home)),
+                ) {
+                    answer(Request::Snooze(alert.id), ask);
+                }
+            }
+        }
         SHARE => share(alert, ask),
         MORE => {
             if let Some(known) = alert.known.first() {
@@ -241,13 +257,14 @@ fn answer(request: Request, ask: impl Fn(Request) -> Option<Response>) {
     }
 }
 
-fn share(alert: &Alert, ask: impl Fn(Request) -> Option<Response>) {
+/// What the service says of the alert, what it was seen with, and the user's folder.
+fn to_share(alert: &Alert, ask: impl Fn(Request) -> Option<Response>) -> Option<(String, String, String)> {
     let Some(Response::Text(Some(text))) = ask(Request::ShareText(alert.id)) else {
         info(
             "This alert cannot be shared",
             "It is no longer open, or its program is not signed.",
         );
-        return;
+        return None;
     };
     let seen_with = format!(
         "WearWarden {}, Windows {}",
@@ -255,6 +272,13 @@ fn share(alert: &Alert, ask: impl Fn(Request) -> Option<Response>) {
         system::windows_version()
     );
     let home = std::env::var("USERPROFILE").unwrap_or_default();
+    Some((text, seen_with, home))
+}
+
+fn share(alert: &Alert, ask: impl Fn(Request) -> Option<Response>) {
+    let Some((text, seen_with, home)) = to_share(alert, &ask) else {
+        return;
+    };
     let text = share_body(&text, &seen_with, alert, &home);
     if confirm(
         "This is everything that will be sent",

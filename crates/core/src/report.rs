@@ -4,7 +4,14 @@ use serde::Serialize;
 
 /// The most the relay accepts.
 pub const LIMIT: usize = 16_000;
-const DESCRIPTION: usize = 2000;
+/// Characters the relay takes of each text.
+pub const DESCRIPTION: usize = 2000;
+pub const CONTACT: usize = 200;
+const PROGRAM: usize = 100;
+const DETAILS: usize = 8000;
+/// An alert can be longer: file names in some languages take three bytes a letter.
+const ALERT_LIMIT: usize = 39_000;
+const LEFT_OUT: &str = "\n(the rest is left out)";
 const FAULTS: usize = 20;
 const WEEK: u64 = 7 * 86_400;
 
@@ -60,6 +67,54 @@ pub enum Report {
         errors: Vec<Fault>,
         debug_log: Option<String>,
     },
+    /// An alert about some other program.
+    Alert {
+        version: String,
+        windows_build: u32,
+        program: String,
+        description: String,
+        /// Only if the user wants an answer.
+        contact: String,
+        details: String,
+    },
+}
+
+/// As much of the details as a report holds. The user is shown this, so it does not depend on what
+/// they type.
+pub fn fit_details(details: &str) -> String {
+    if details.chars().count() <= DETAILS {
+        return details.into();
+    }
+    let kept: String = details.chars().take(DETAILS - LEFT_OUT.len()).collect();
+    kept + LEFT_OUT
+}
+
+/// An alert the user chose to send, cut to what the relay accepts.
+pub fn alert(
+    version: &str,
+    windows_build: u32,
+    program: &str,
+    description: &str,
+    contact: &str,
+    details: &str,
+) -> Report {
+    let cut = |text: &str, most: usize| -> String { text.chars().take(most).collect() };
+    let mut most = DETAILS;
+    loop {
+        let report = Report::Alert {
+            version: version.to_string(),
+            windows_build,
+            program: cut(program, PROGRAM),
+            description: cut(description, DESCRIPTION),
+            contact: cut(contact, CONTACT),
+            details: cut(details, most),
+        };
+        // Only text no file name or keyboard can hold is ever too long here.
+        if most == 0 || serde_json::to_vec(&report).map_or(0, |b| b.len()) <= ALERT_LIMIT {
+            return report;
+        }
+        most /= 2;
+    }
 }
 
 pub fn auto(version: &str, windows_build: u32, fault: Fault) -> Report {
@@ -192,6 +247,34 @@ mod tests {
         assert_eq!(r["kind"], "manual");
         assert!(r["description"].as_str().unwrap().chars().count() <= 2000);
         assert!(!r["errors"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_alert_is_cut_to_fit_the_relay() {
+        for text in ["é", "\u{1}", "x", "\u{1f600}"] {
+            let long = text.repeat(9000);
+            let report = alert("0.1.0", 26300, &long, &long, &long, &long);
+            assert!(
+                serde_json::to_vec(&report).unwrap().len() <= ALERT_LIMIT,
+                "{text:?}"
+            );
+            let r = json(&report);
+            assert_eq!(r["kind"], "alert");
+            assert_eq!(r["contact"].as_str().unwrap().chars().count(), 200);
+        }
+    }
+
+    #[test]
+    fn the_details_shown_are_the_details_sent() {
+        for letter in ["\u{6f22}", "\\", "\u{1f600}"] {
+            let shown = fit_details(&letter.repeat(9000));
+            assert!(shown.ends_with(LEFT_OUT) && shown.chars().count() == DETAILS);
+            // An edit box counts an emoji as two.
+            let note = "\u{6f22}".repeat(DESCRIPTION);
+            let r = json(&alert("0.1.0", 1, "a.exe", &note, &note, &shown));
+            assert_eq!(r["details"], shown.as_str(), "{letter}");
+        }
+        assert_eq!(fit_details("short"), "short");
     }
 
     #[test]
