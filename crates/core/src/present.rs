@@ -484,8 +484,7 @@ pub fn status_text(service: Option<&Status>, tray_errors: &[Entry]) -> (String, 
             if s.parts.iter().any(|p| p.name == "trace" && !p.ok) {
                 text.push(
                     "\nWindows is not passing on enough of what programs write, so something may be missed. \
-                     Another program that records what the PC does can cause this. Restarting the PC may help. \
-                     WearWarden keeps trying."
+                     Another program that records what the PC does can cause this. Restarting the PC may help."
                         .into(),
                 );
             }
