@@ -21,7 +21,7 @@ Found another one? [Open an issue](https://github.com/ALEX8642/wearwarden/issues
 - "Reported by a user" means nobody else has measured it yet, and the figures are theirs.
 - "Fixed" means that someone measured the new version, not only that a fix was announced. Fixed programs stay on the page,
   marked with the version that fixed them.
-- From the version after 0.5.2, WearWarden tells you once if a program with a confirmed problem runs on your PC, and again
+- Since 0.6.0, WearWarden tells you once if a program with a confirmed problem runs on your PC, and again
   when a version that fixes it is listed. That list is [`index/v3.json`](../index/v3.json). A problem counts as
   confirmed when we measured it or the maker confirmed it. Programs that are made this way are not in it as problems.
 
