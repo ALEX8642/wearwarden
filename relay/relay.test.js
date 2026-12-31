@@ -14,6 +14,10 @@ const manual = {
   errors: [{ part: 'tray', code: 'download', location: 'crates/tray/src/download.rs:20', os_error: null, count: 1 }],
   debug_log: '1700000000 processes sampled 312\n',
 };
+const alert = {
+  kind: 'alert', version: '0.6.0', windows_build: 26300, program: 'over\u200blay.exe',
+  description: 'Playing a game', contact: '', details: '{\n}\n# @someone %LOCALAPPDATA%\\x.db: 5 GB into the same 1 MB',
+};
 
 function setup(env = {}) {
   const github = fakeGitHub();
@@ -45,6 +49,17 @@ test('typed text is quoted as code and labelled manual', async () => {
   assert.doesNotMatch(issue.body, /^@someone/m);
 });
 
+test('an alert is filed under its program, with all of it quoted', async () => {
+  const { github, send } = setup();
+  assert.equal((await send(alert)).status, 201);
+  const issue = github.issues[0];
+  assert.equal(issue.title, '[alert] overlay.exe');
+  assert.deepEqual(issue.labels, ['alert']);
+  assert.match(issue.body, /\n {4}Playing a game\n/);
+  assert.match(issue.body, /\n {4}# @someone %LOCALAPPDATA%/);
+  assert.match(issue.body, /Contact:\n\n {4}\(nothing written\)/);
+});
+
 test('anything else is refused before GitHub is asked', async () => {
   const bad = [
     'not json', 'null', '[]',
@@ -57,6 +72,11 @@ test('anything else is refused before GitHub is asked', async () => {
     { ...manual, debug_log: 'free text here\n' },
     { ...manual, parts: [{ name: '<b>', ok: true }] },
     { ...manual, description: 'x'.repeat(20000) },
+    { ...alert, program: 'a\nb' },
+    { ...alert, program: '' },
+    { ...alert, contact: 'x'.repeat(201) },
+    { ...alert, details: 'x'.repeat(8001) },
+    { ...alert, details: null },
   ];
   for (const body of bad) {
     const { github, send } = setup();

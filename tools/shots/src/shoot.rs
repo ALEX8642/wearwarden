@@ -136,6 +136,9 @@ pub fn run() {
     shot("share", Some((CLICK, 103)), &|| {
         dialog::alert(&client::alert(true), nothing, || {})
     });
+    shot("send", Some((CLICK, 108)), &|| {
+        dialog::alert(&client::alert(true), nothing, || {})
+    });
     shot("notice", None, &|| dialog::notice(&client::notice(None)));
     shot("notice-solved", None, &|| {
         dialog::notice(&client::notice(Some("2.5")))

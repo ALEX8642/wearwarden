@@ -64,6 +64,19 @@ pub fn manual(description: &str) -> Vec<u8> {
     serde_json::to_vec(&report).unwrap_or_default()
 }
 
+/// Exactly the bytes a report about an alert would send.
+pub fn alert(program: &str, description: &str, contact: &str, details: &str) -> Vec<u8> {
+    let report = report::alert(
+        env!("CARGO_PKG_VERSION"),
+        system::windows_build(),
+        program,
+        description,
+        contact,
+        details,
+    );
+    serde_json::to_vec(&report).unwrap_or_default()
+}
+
 pub fn queue_automatic() {
     let service = status();
     outbox().queue_auto(

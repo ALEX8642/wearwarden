@@ -4,7 +4,11 @@ use serde::Serialize;
 
 /// The most the relay accepts.
 pub const LIMIT: usize = 16_000;
-const DESCRIPTION: usize = 2000;
+/// Characters the relay takes of each text.
+pub const DESCRIPTION: usize = 2000;
+pub const CONTACT: usize = 200;
+const PROGRAM: usize = 100;
+const DETAILS: usize = 8000;
 const FAULTS: usize = 20;
 const WEEK: u64 = 7 * 86_400;
 
@@ -60,6 +64,44 @@ pub enum Report {
         errors: Vec<Fault>,
         debug_log: Option<String>,
     },
+    /// An alert about some other program.
+    Alert {
+        version: String,
+        windows_build: u32,
+        program: String,
+        description: String,
+        /// Only if the user wants an answer.
+        contact: String,
+        details: String,
+    },
+}
+
+/// An alert the user chose to send, cut to what the relay accepts.
+pub fn alert(
+    version: &str,
+    windows_build: u32,
+    program: &str,
+    description: &str,
+    contact: &str,
+    details: &str,
+) -> Report {
+    let cut = |text: &str, most: usize| -> String { text.chars().take(most).collect() };
+    let mut most = DETAILS;
+    loop {
+        let report = Report::Alert {
+            version: version.to_string(),
+            windows_build,
+            program: cut(program, PROGRAM),
+            description: cut(description, DESCRIPTION),
+            contact: cut(contact, CONTACT),
+            details: cut(details, most),
+        };
+        // Without any details it always fits, even if every character takes six bytes.
+        if most == 0 || serde_json::to_vec(&report).map_or(0, |b| b.len()) <= LIMIT {
+            return report;
+        }
+        most /= 2;
+    }
 }
 
 pub fn auto(version: &str, windows_build: u32, fault: Fault) -> Report {
@@ -192,6 +234,18 @@ mod tests {
         assert_eq!(r["kind"], "manual");
         assert!(r["description"].as_str().unwrap().chars().count() <= 2000);
         assert!(!r["errors"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_alert_is_cut_to_fit_the_relay() {
+        for text in ["é", "\u{1}", "x", "\u{1f600}"] {
+            let long = text.repeat(9000);
+            let report = alert("0.1.0", 26300, &long, &long, &long, &long);
+            assert!(serde_json::to_vec(&report).unwrap().len() <= LIMIT, "{text:?}");
+            let r = json(&report);
+            assert_eq!(r["kind"], "alert");
+            assert_eq!(r["contact"].as_str().unwrap().chars().count(), 200);
+        }
     }
 
     #[test]

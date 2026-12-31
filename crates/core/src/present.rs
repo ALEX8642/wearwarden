@@ -269,24 +269,28 @@ pub fn notice_text(notice: &Notice) -> (String, String) {
 /// Windows may cut off a longer one.
 const LONGEST_LINK: usize = 2_000;
 
-/// `text` from the service, what it was seen with, why there is an alert, and its files and folders:
-/// without them nobody can tell what a program was writing. The user's folder goes by its general name.
-pub fn share_body(text: &str, seen_with: &str, alert: &Alert, home: &str) -> String {
-    let title = share_title(alert);
-    let mut body = format!("{QUESTIONS}{text}\n\n{seen_with}\nAlert: {title}");
+/// `text` from the service, what it was seen with, and why there is an alert.
+fn share_facts(text: &str, seen_with: &str, alert: &Alert) -> String {
+    let mut facts = format!("{text}\n\n{seen_with}\nAlert: {}", share_title(alert));
     if alert.rewritten > 0 {
-        body += &format!(
+        facts += &format!(
             "\nRewritten in 24 hours of use: {}, in {} of those hours",
             size(alert.rewritten),
             alert.hours
         );
     }
     if alert.days > 0 {
-        body += &format!("\nDays with a lot of rewriting: {} of 7", alert.days);
+        facts += &format!("\nDays with a lot of rewriting: {} of 7", alert.days);
     }
     if alert.at_least {
-        body += "\nSome writes were missed, so the amounts are minimums.";
+        facts += "\nSome writes were missed, so the amounts are minimums.";
     }
+    facts
+}
+
+/// The files and folders of an alert: without them nobody can tell what a program was writing. The
+/// user's folder goes by its general name.
+fn share_files(alert: &Alert, home: &str) -> Vec<String> {
     let files = alert.rewrites.iter().map(|r| {
         format!(
             "{}: {} into the same {}",
@@ -302,16 +306,32 @@ pub fn share_body(text: &str, seen_with: &str, alert: &Alert, home: &str) -> Str
         let mostly = mostly(p, file.strip_prefix(&folder).unwrap_or(&file));
         format!("{folder}: {}{mostly}", size(p.written))
     });
+    files.chain(folders).collect()
+}
+
+const FILES: &str = "\n\nFiles and folders:\n";
+
+/// All that a report sent from the app says about an alert, besides what the user types.
+pub fn share_details(text: &str, seen_with: &str, alert: &Alert, home: &str) -> String {
+    let files = share_files(alert, home);
+    let start = if files.is_empty() { "" } else { FILES };
+    format!(
+        "{}{start}{}",
+        share_facts(text, seen_with, alert),
+        files.join("\n")
+    )
+}
+
+/// The same for GitHub, as far as it fits in a link, after questions to answer there.
+pub fn share_body(text: &str, seen_with: &str, alert: &Alert, home: &str) -> String {
+    let title = share_title(alert);
+    let mut body = format!("{QUESTIONS}{}", share_facts(text, seen_with, alert));
     // Unusually long names, which leave no room for more.
     while share_url(&title, &body).len() > LONGEST_LINK - 60 && body.pop().is_some() {}
     let mut left_out = 0;
     let more = |n: usize| format!("\nand {n} more");
-    for (n, line) in files.chain(folders).enumerate() {
-        let start = if n == left_out {
-            "\n\nFiles and folders:\n"
-        } else {
-            "\n"
-        };
+    for (n, line) in share_files(alert, home).into_iter().enumerate() {
+        let start = if n == left_out { FILES } else { "\n" };
         // Always leaves room to say how many are missing.
         if share_url(&title, &format!("{body}{start}{line}{}", more(usize::MAX))).len() <= LONGEST_LINK {
             body += &format!("{start}{line}");
@@ -934,6 +954,21 @@ mod tests {
             "{with}"
         );
         assert!(!with.contains("jsmith"), "{with}");
+    }
+    #[test]
+    fn a_report_from_the_app_names_every_file_and_not_the_user() {
+        let file = |n| crate::window::Rewrite {
+            path: format!(r"C:\Users\jsmith\AppData\Local\{}\{n}.db", "x".repeat(200)),
+            written: 1,
+            size: 1,
+            hours: 1,
+        };
+        let a = alert((0..20).map(file).collect());
+        let text = share_details("{}", "1.0.0", &a, "");
+        assert!(text.starts_with("{}\n\n1.0.0\nAlert: "), "{text}");
+        assert_eq!(text.matches(".db: ").count(), 20);
+        assert!(!text.contains("jsmith"));
+        assert!(!share_details("{}", "1.0.0", &alert(vec![]), "").contains("Files"));
     }
     #[test]
     fn a_shared_alert_fits_in_a_link() {
