@@ -58,6 +58,7 @@ default settings, next to programs that write in a known way. Shown is how long 
 | Rewrites a small file once, 24 GB in 40 minutes | no alert, on purpose | under a minute | 9 minutes | no alert |
 | Normal download, 6 GB | quiet | quiet | alert | quiet |
 | Unpacking that download | quiet | 6 alerts | alert | quiet |
+| The rest of 25 quiet hours | quiet | 1 alert, for Windows Defender | quiet | quiet |
 | Processor time per hour | 6 seconds | 77 seconds | 35 seconds | 5 seconds |
 | Memory of its own | 16 MB | 53 MB | 127 MB | 30 MB |
 | Written to disk per hour | 0.5 MB | 0.4 MB | 19 MB | almost nothing |
