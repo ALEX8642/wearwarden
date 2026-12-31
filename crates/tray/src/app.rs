@@ -104,11 +104,11 @@ pub fn show_status() {
 /// Says where to find WearWarden, as nothing else shows that it runs.
 pub fn show_running(first: bool) {
     let heading = if first {
-        "WearWarden is now watching your drives"
+        "WearWarden works in the background"
     } else {
         "WearWarden is already running"
     };
-    let text = "It works in the background and shows a notification if a program keeps writing more than it \
+    let text = "It shows a notification if a program keeps writing more than it \
                 should. That can take a day or longer.\n\n\
                 To see what it has counted, click the shield in the notification area, next to the clock. It \
                 can be behind the small arrow there.";

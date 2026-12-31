@@ -92,9 +92,9 @@ fn verdict(alert: &Alert, a_day: u64) -> String {
 }
 
 /// The file that got most of what went to a folder, if one did.
-fn mostly(place: &Place) -> String {
+fn mostly(place: &Place, file: &str) -> String {
     if place.file_written > place.written / 2 {
-        format!(", mostly {}", place.file)
+        format!(", mostly {file}")
     } else {
         String::new()
     }
@@ -181,7 +181,7 @@ pub fn alert_text(alert: &Alert) -> AlertText {
         body.push("\nWhere most of it went:".into());
     }
     for p in &alert.places {
-        let mostly = mostly(p);
+        let mostly = mostly(p, &p.file);
         body.push(format!("  \u{2022}  {}: {}{mostly}", p.folder, size(p.written)));
     }
     for known in &alert.known {
@@ -238,9 +238,16 @@ pub fn share_body(text: &str, seen_with: &str, alert: &Alert) -> String {
         )
     });
     let folders = alert.places.iter().map(|p| {
-        let mostly = mostly(p);
-        format!("{}: {}{mostly}", short_path(&p.folder), size(p.written))
+        let folder = short_path(&p.folder);
+        // The file can be further down, in a folder with the user's name.
+        let file = short_path(&format!("{}{}", p.folder, p.file));
+        let mostly = mostly(p, file.strip_prefix(&folder).unwrap_or(&file));
+        format!("{folder}: {}{mostly}", size(p.written))
     });
+    // Unusually long names, which leave no room for more.
+    while share_url(&body).len() > LONGEST_LINK - 60 {
+        body.pop();
+    }
     let mut left_out = 0;
     let more = |n: usize| format!("\nand {n} more");
     for (n, line) in files.chain(folders).enumerate() {
@@ -838,6 +845,23 @@ mod tests {
     fn an_alert_without_files_has_no_list_of_them() {
         let text = share_body("{}", "1.0.0", &alert(vec![]));
         assert_eq!(text, "{}\n\n1.0.0\nAlert: a.exe wrote 31 GB in a day");
+    }
+    #[test]
+    fn a_file_far_below_its_folder_does_not_give_the_user_away() {
+        let mut place = Place::new(r"C:\Users\x", 9_000_000_000);
+        place.file = r"jsmith\AppData\Local\Acme\x.db".into();
+        let mut a = alert(vec![]);
+        a.places = vec![place];
+        let text = share_body("{}", "1.0.0", &a);
+        assert!(!text.contains("jsmith"), "{text}");
+        assert!(text.contains(r"mostly %LOCALAPPDATA%\Acme\x.db"), "{text}");
+    }
+    #[test]
+    fn even_very_long_names_fit_in_a_link() {
+        let mut a = alert(vec![rewrite()]);
+        a.app.program = "\u{e9}".repeat(400);
+        let text = share_body(&"\u{e9}".repeat(900), "1.0.0", &a);
+        assert!(share_url(&text).len() <= LONGEST_LINK);
     }
     #[test]
     fn a_shared_alert_says_why_it_was_raised() {

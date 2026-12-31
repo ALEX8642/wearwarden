@@ -3,12 +3,12 @@ use std::{path::PathBuf, time::SystemTime};
 use windows_sys::{
     Wdk::System::SystemServices::RtlGetVersion,
     Win32::{
-        Foundation::{CloseHandle, HANDLE, WAIT_TIMEOUT},
+        Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE},
         System::{
             Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD},
             Services::*,
             SystemInformation::OSVERSIONINFOW,
-            Threading::{CreateMutexW, WaitForSingleObject},
+            Threading::CreateMutexW,
         },
     },
 };
@@ -24,14 +24,13 @@ impl Drop for Only {
     }
 }
 
-/// `None` if this user already has a tray on this desktop.
+/// `None` if this user already has a tray on this desktop. The name exists as long as any tray holds it, so
+/// one that takes over does not have to wait for the old one.
 pub fn only_one(updated: bool) -> Option<Only> {
     let name: Vec<u16> = r"Local\WearWarden.Tray".encode_utf16().chain([0]).collect();
     unsafe {
         let only = Only(CreateMutexW(std::ptr::null(), 0, name.as_ptr()));
-        let patience = if updated { 30_000 } else { 0 };
-        // Two icons are better than none, so anything but a clear answer counts as the only one.
-        let taken = !only.0.is_null() && WaitForSingleObject(only.0, patience) == WAIT_TIMEOUT;
+        let taken = GetLastError() == ERROR_ALREADY_EXISTS;
         (!taken || updated).then_some(only)
     }
 }
