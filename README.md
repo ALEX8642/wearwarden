@@ -92,8 +92,8 @@ publisher. The SHA-256 of each installer is on its release page; compare it with
 `Get-FileHash` in PowerShell, or build it yourself.
 
 Some antivirus scanners flag the installer because it is new and not code-signed. When checked on 2026-12-31, 4 scanners
-on VirusTotal flagged 0.5.2, and BitDefender and Microsoft were not among them.
-[See the current result](https://www.virustotal.com/gui/file/fdd6ae9e821e3123593cc4d26963ecd9d6ce48c44f7d4d6b607bf1b1875b8373).
+on VirusTotal flagged 0.6.0, and BitDefender and Microsoft were not among them.
+[See the current result](https://www.virustotal.com/gui/file/91ad3d54a36731f5ae40266751d6042a47e9f0b70dd02088f033d0709739fa82).
 If yours blocks it, please [tell me](https://github.com/ALEX8642/wearwarden/issues) which one and the name it gives.
 
 From 0.4.0 on, the app says when there is a new version and the tray menu links to it. To have updates install by
