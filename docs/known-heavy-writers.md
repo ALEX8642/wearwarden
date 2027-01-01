@@ -7,7 +7,7 @@ user say so. None of it is a verdict on the company.
 |---|---|---|---|
 | [Intel Computing Improvement Program](#intel-computing-improvement-program-2411261) | Rewrites its databases about 80 times over each day | Confirmed and [reported to Intel](https://github.com/ALEX8642/wearwarden/issues/29), no answer yet | |
 | [Filen](#filen-3055), cloud sync | Saves its whole list of files again every minute; more than 80 GB in 2 days for one user | [Reported by a user](https://github.com/ALEX8642/wearwarden/issues/25) and confirmed by Filen, which plans to solve it in its next desktop app | |
-| [Windows notifications](#windows-notifications) | `svchost.exe` rewrites the notification database without a break while some other app keeps reading your notifications: 51 GB in an hour for one user | [Reported](https://github.com/ALEX8642/wearwarden/issues/21) by [two users](https://github.com/ALEX8642/wearwarden/issues/37); which app sets it off on their PCs is not known yet | In the apps: DeskHalo 1.7.1, YASB 2.0.6 |
+| [Windows notifications](#windows-notifications) | `svchost.exe` rewrites the notification database without a break while another app keeps asking Windows for your notifications: about 3.1 TB in a day or two for one user | Cause [shown by a user](https://github.com/ALEX8642/wearwarden/issues/21), and by the makers of several apps. Open in Windows; [a second report](https://github.com/ALEX8642/wearwarden/issues/37) | In the apps: Smooth 0.7.2, DeskHalo 1.7.1, YASB 2.0.6 |
 | [Brave](#brave) | Saves its settings again and again: 3.3 GB in 24 hours of use for one user | [Reported by users](https://github.com/ALEX8642/wearwarden/issues/18), and [open at Brave](https://github.com/brave/brave-browser/issues/51489) since 2025-12-15 | |
 | [Firefox](#firefox-16202) | Saves your open tabs every 15 seconds | By design, and there is a setting | |
 
@@ -117,33 +117,38 @@ Filen is a cloud sync and backup program. A WearWarden user with a great many sm
 - 2026-12-31: Filen's answer, passed on by the user: the cause is known, and the next desktop app is meant to solve it
 
 ### Windows notifications
-Status: **reported by two users**, 2026-12-31 and 2027-01-01, both on Windows 11 build 26300.10251. [Issue #21](https://github.com/ALEX8642/wearwarden/issues/21),
-[issue #37](https://github.com/ALEX8642/wearwarden/issues/37). We have not been able to make it happen: three PCs on builds 26300.10251 and
-26300.10253 are quiet.
+Status: **cause shown by a user's test**, 2027-01-01. [Issue #21](https://github.com/ALEX8642/wearwarden/issues/21),
+[issue #37](https://github.com/ALEX8642/wearwarden/issues/37). We have not measured it ourselves: three PCs on Windows 11 builds 26300.10251
+and 26300.10253 are quiet.
 
-WearWarden names `svchost.exe`, because the Windows Push Notifications User Service does the writing. An app that reads
-your notifications can be what makes it write.
+WearWarden names `svchost.exe`, because the Windows Push Notifications User Service does the writing. It writes because
+another app keeps asking it for the list of your notifications (`GetNotificationsAsync`).
 
-| Reported | Written |
+The user in #21 found that a custom taskbar, [Smooth](https://github.com/fursonek/smooth) 0.6.0, set it off, and measured the service with the same notifications waiting:
+
+| Build 26300.10251 | Written by the service |
 |---|---|
-| First user, measured for 2 minutes | 4 GB, about 127 GB an hour. The drive's own counter agreed |
-| Second user, in 1 hour of a day | 51 GB, of which 49.1 GB into the same 4.2 MB of `wpndatabase.db-wal` |
+| Smooth 0.6.0 running, 10 seconds | 161 MB, about 57 GB an hour |
+| Smooth closed, 10 seconds | 0 |
+| Smooth 0.6.0 running again, 10 seconds | 204 MB, about 73 GB an hour |
+| Smooth 0.7.2 running, 35 seconds | 0 |
 
-- **What sets it off, in the cases that were solved:** apps that show notifications in their own way asked Windows for the whole list
-  again and again, and the service wrote to its database each time. Closing the app stopped the writing in
-  [DeskHalo](https://github.com/consoleisrealistic/DeskHalo-dynamic-island-for-windows/issues/3) and in
-  [YASB](https://github.com/amnweb/yasb/issues/1007). That one was on build 26100, so it is not only Insider builds. Both apps
-  have changed how they read notifications. Why reading makes Windows write so much is not known.
-- **Not known yet:** whether the same is behind the two reports here.
+- **What it came to:** the drive's own counter rose from 52.3 to 55.4 TB between the first report and the fix.
+- **Cause:** for every waiting notification, each request makes Windows delete and write again the same 616 rows of settings, about 6 MB. Smooth 0.6.0
+  asked whenever the database had changed, and its own request changed it, so it never stopped.
+- **Other apps with the same problem:** [DeskHalo](https://github.com/consoleisrealistic/DeskHalo-dynamic-island-for-windows/issues/3) and
+  [YASB](https://github.com/amnweb/yasb/issues/1007), which have changed it, and [Seelen UI](https://github.com/eythaann/Seelen-UI/issues/2125), where
+  it is open. YASB's report was on build 26100, so it is not only Insider builds.
 - **Where the files are:** `%LOCALAPPDATA%\Microsoft\Windows\Notifications`
 - **What you can do:** close apps that show or mirror notifications, such as custom taskbars and "Dynamic Island" apps, one at a
-  time, and see whether the writing stops. Update them: DeskHalo 1.7.1 and YASB 2.0.6 have the change. Clearing all notifications
-  stopped it for one YASB user.
-- **Starting with a new database:** it helped the first user here. It did not help the DeskHalo and YASB users, whose apps were still running.
+  time, and see whether the writing stops. Then update that app, or turn off its notifications.
+- **What does not help:** starting with a new notification database. It is quiet only until new notifications arrive.
+- **Not known yet:** which app it is for the user in #37.
 
 **History**
 - 2026-12-31: first report, with measurements
 - 2027-01-01: second report, from a WearWarden alert
+- 2027-01-01: the first user finds the app that sets it off, and measures the version that solves it
 
 ### Brave
 Status: **reported by users**, 2027-01-01. [Issue #18](https://github.com/ALEX8642/wearwarden/issues/18). We have not measured it.
