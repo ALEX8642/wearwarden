@@ -69,6 +69,8 @@ impl Code {
     }
 }
 
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// One kind of failure: a code at a place in our source. Times are seconds since 1970.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
@@ -78,6 +80,9 @@ pub struct Entry {
     pub count: u32,
     pub first: u64,
     pub last: u64,
+    /// The version of WearWarden it happened in. Empty before 0.6.1.
+    #[serde(default)]
+    pub version: String,
 }
 
 pub struct Errors {
@@ -88,12 +93,14 @@ pub struct Errors {
 }
 
 impl Errors {
-    /// A missing or damaged file starts empty.
+    /// A missing or damaged file starts empty. Errors of another version are left out: a report would
+    /// blame this one for them.
     pub fn open(path: &Path) -> Self {
-        let entries = fs::read(path)
+        let mut entries: Vec<Entry> = fs::read(path)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
+        entries.retain(|e| e.version == VERSION);
         Self {
             path: path.to_path_buf(),
             entries,
@@ -126,6 +133,7 @@ impl Errors {
             count: 1,
             first: now,
             last: now,
+            version: VERSION.into(),
         });
         self.written = now;
         self.flush();
@@ -254,6 +262,20 @@ mod tests {
         }
         assert_eq!(errors.entries().len(), 200);
         assert_eq!(errors.entries()[0].location, "a.rs:5");
+    }
+
+    #[test]
+    fn an_update_leaves_the_errors_of_the_old_version_behind() {
+        let path = dir("update").join("errors.json");
+        Errors::open(&path).record(Code::Update, "a.rs:1", None, 100);
+        assert_eq!(Errors::open(&path).entries().len(), 1, "a restart keeps them");
+        let old = fs::read_to_string(&path).unwrap();
+        fs::write(&path, old.replace(env!("CARGO_PKG_VERSION"), "0.0.1")).unwrap();
+        assert!(Errors::open(&path).entries().is_empty());
+        // Before 0.6.1 they did not say which version they were from.
+        let bare = r#"[{"code":"update","location":"a.rs:1","os_error":null,"count":1,"first":1,"last":1}]"#;
+        fs::write(&path, bare).unwrap();
+        assert!(Errors::open(&path).entries().is_empty());
     }
 
     #[test]

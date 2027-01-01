@@ -2,7 +2,7 @@
 use crate::{client, settings, system};
 use std::{path::PathBuf, sync::Mutex, time::Duration};
 use wearwarden_core::{
-    diag::Code,
+    diag::{Code, Entry},
     outbox::Outbox,
     protocol::{Request, Response, Status},
     recorder,
@@ -41,6 +41,11 @@ fn faults(service: Option<&Status>) -> Vec<(u64, Fault)> {
 /// Exactly the bytes a manual report would send.
 pub fn manual(description: &str) -> Vec<u8> {
     let service = status();
+    let known = |e: &Entry| e.code == Code::ServiceUnreachable;
+    // Once only: what is sent has to be what was shown.
+    if service.is_none() && !recorder::errors().iter().any(known) {
+        recorder::fault(Code::ServiceUnreachable, system::service_state());
+    }
     let mut parts = service.as_ref().map_or_else(Vec::new, |s| s.parts.clone());
     parts.push(Working {
         name: "service".into(),

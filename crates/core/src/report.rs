@@ -196,6 +196,7 @@ mod tests {
             count: 2,
             first: 1,
             last: 9,
+            version: String::new(),
         }
     }
 

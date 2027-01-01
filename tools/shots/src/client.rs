@@ -46,6 +46,7 @@ pub fn alert(signed: bool) -> Alert {
             ),
         ],
         places: vec![],
+        version: None,
         drive_total: Some(18_700_000_000_000),
         day: 0,
         rewritten: 6_430_000_000,
