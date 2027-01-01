@@ -28,6 +28,15 @@
       "what": "Your history and bookmarks, saved as you open pages.",
       "avoidable": false,
       "link": "https://github.com/ALEX8642/wearwarden/blob/main/docs/known-heavy-writers.md"
+    },
+    {
+      "publisher": "Microsoft Windows Publisher",
+      "program": "svchost.exe",
+      "files": ["wpndatabase.db-wal", "wpndatabase.db"],
+      "what": "Windows' list of your notifications. When another app keeps asking Windows for that list, Windows writes it again and again.",
+      "avoidable": true,
+      "fix": "Close apps that show notifications their own way, such as custom taskbars, one at a time. If the writing stops, update that app. Smooth 0.7.2, DeskHalo 1.7.1 and YASB 2.0.6 changed this.",
+      "link": "https://github.com/ALEX8642/wearwarden/blob/main/docs/known-heavy-writers.md"
     }
   ],
   "problems": [
