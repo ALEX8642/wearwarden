@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- After an update, WearWarden no longer shows and reports errors of the version before it as its own.
+- A report about an alert names the program's version even if the PC was restarted in between.
+- A problem report says why the service is not running, if Windows knows.
 - If Windows drops most of what programs write for several minutes, the tray icon and Status say that WearWarden is not
   watching. Before, they said that all was well.
 

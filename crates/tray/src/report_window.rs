@@ -111,13 +111,15 @@ pub fn show() {
     let text = || typed(edit, DESCRIPTION);
     unsafe { SetFocus(edit) };
     let mut body = None;
+    let mut health = None;
     form.run(|id| {
+        let report = health.get_or_insert_with(send::Health::now).report(&text());
         if id == PREVIEW {
-            preview(&form, &preview_text(&send::manual(&text())));
+            preview(&form, &preview_text(&report));
             unsafe { SetFocus(edit) };
             return true;
         }
-        body = Some(send::manual(&text()));
+        body = Some(report);
         false
     });
     drop(form);

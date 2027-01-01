@@ -57,6 +57,9 @@ pub struct Alert {
     /// Where most of it went, if how much it wrote is news.
     #[serde(default)]
     pub places: Vec<Place>,
+    /// The version of the program, if it says so.
+    #[serde(default)]
+    pub version: Option<String>,
     /// What the system drive says it has written in its life, if it can be read.
     #[serde(default)]
     pub drive_total: Option<u64>,
@@ -199,7 +202,6 @@ pub struct Engine {
     odd: Vec<(AppKey, u32)>,
     alerts: Vec<Alert>,
     next_id: u64,
-    versions: HashMap<AppKey, String>,
     /// Programs with a listed problem that have written something, and the version they have now.
     listed: HashMap<AppKey, Option<String>>,
     /// Known problems the user was told of, and whether they have read about them.
@@ -231,7 +233,6 @@ impl Engine {
             odd: Vec::new(),
             alerts: Vec::new(),
             next_id: 1,
-            versions: HashMap::new(),
             listed: HashMap::new(),
             told: BTreeMap::new(),
             shown: HashMap::new(),
@@ -436,9 +437,6 @@ impl Engine {
             }
             rewrites.truncate(MAX_FILES);
             let facts = facts(app);
-            if let Some(version) = facts.version {
-                self.versions.insert(app.clone(), version);
-            }
             let id = self.next_id;
             self.next_id += 1;
             let places = self.places.get(app).filter(|_| reason.is_some());
@@ -451,6 +449,7 @@ impl Engine {
                 reason,
                 rewrites,
                 places,
+                version: facts.version,
                 drive_total: facts.drive_total,
                 day,
                 rewritten: hours.values().sum(),
@@ -503,6 +502,7 @@ impl Engine {
             let old = self.alerts.remove(at);
             // Whichever figures are taken over may be too low.
             let mut taken = false;
+            new.version = new.version.take().or(old.version);
             if new.reason.is_none() && old.reason.is_some() {
                 new.reason = old.reason;
                 new.places = old.places;
@@ -858,7 +858,7 @@ impl Engine {
             Signature {
                 program: String::new(),
                 publisher: String::new(),
-                version: self.versions.get(&alert.app).cloned().unwrap_or_default(),
+                version: alert.version.clone().unwrap_or_default(),
                 typical_day: percentile(&days, 50).unwrap_or(0),
                 busy_day: percentile(&days, 95).unwrap_or(0),
                 locations,
@@ -1798,6 +1798,19 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("%LOCALAPPDATA%") && text.contains("1.2"), "{text}");
+    }
+    #[test]
+    fn a_report_names_the_version_even_after_a_restart() {
+        let disk = Restartable::new("share-version");
+        let mut e = disk.start();
+        rewrite(&mut e, 10, FILE);
+        drop(e);
+        let mut e = disk.start();
+        let id = alerts(&mut e)[0].id;
+        let Response::Text(Some(text)) = e.handle(Request::ShareText(id), 10) else {
+            panic!()
+        };
+        assert!(text.contains("\"version\": \"1.2\""), "{text}");
     }
     #[test]
     fn sharing_after_midnight_counts_the_alert_day_once() {

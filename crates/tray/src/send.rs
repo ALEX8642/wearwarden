@@ -2,7 +2,7 @@
 use crate::{client, settings, system};
 use std::{path::PathBuf, sync::Mutex, time::Duration};
 use wearwarden_core::{
-    diag::Code,
+    diag::{location, Code},
     outbox::Outbox,
     protocol::{Request, Response, Status},
     recorder,
@@ -38,30 +38,56 @@ fn faults(service: Option<&Status>) -> Vec<(u64, Fault)> {
     all
 }
 
-/// Exactly the bytes a manual report would send.
-pub fn manual(description: &str) -> Vec<u8> {
-    let service = status();
-    let mut parts = service.as_ref().map_or_else(Vec::new, |s| s.parts.clone());
-    parts.push(Working {
-        name: "service".into(),
-        ok: service.is_some(),
-    });
-    let log: String = [
-        service.as_ref().and_then(|s| s.debug_log.clone()),
-        recorder::debug_tail(4000),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    let report = report::manual(
-        env!("CARGO_PKG_VERSION"),
-        system::windows_build(),
-        description,
-        parts,
-        faults(service.as_ref()).into_iter().map(|(_, f)| f).collect(),
-        (!log.is_empty()).then_some(log),
-    );
-    serde_json::to_vec(&report).unwrap_or_default()
+/// How WearWarden is doing. Taken once for a report, so that what is sent is what was shown.
+pub struct Health {
+    parts: Vec<Working>,
+    faults: Vec<Fault>,
+    log: Option<String>,
+}
+
+impl Health {
+    pub fn now() -> Self {
+        let service = status();
+        let mut parts = service.as_ref().map_or_else(Vec::new, |s| s.parts.clone());
+        parts.push(Working {
+            name: "service".into(),
+            ok: service.is_some(),
+        });
+        let log: String = [
+            service.as_ref().and_then(|s| s.debug_log.clone()),
+            recorder::debug_tail(4000),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        // Why the service does not answer now. An earlier failure can have had another reason.
+        let down = service.is_none().then(|| Fault {
+            part: Part::Tray,
+            code: Code::ServiceUnreachable,
+            location: location(file!(), line!()),
+            os_error: system::service_state(),
+            count: 1,
+        });
+        let recorded = faults(service.as_ref()).into_iter().map(|(_, f)| f);
+        Self {
+            parts,
+            faults: down.into_iter().chain(recorded).collect(),
+            log: (!log.is_empty()).then_some(log),
+        }
+    }
+
+    /// Exactly the bytes a report with these words would send.
+    pub fn report(&self, description: &str) -> Vec<u8> {
+        let report = report::manual(
+            env!("CARGO_PKG_VERSION"),
+            system::windows_build(),
+            description,
+            self.parts.clone(),
+            self.faults.clone(),
+            self.log.clone(),
+        );
+        serde_json::to_vec(&report).unwrap_or_default()
+    }
 }
 
 /// Exactly the bytes a report about an alert would send.
