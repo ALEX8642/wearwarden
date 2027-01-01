@@ -7,6 +7,8 @@ user say so. None of it is a verdict on the company.
 |---|---|---|---|
 | [Intel Computing Improvement Program](#intel-computing-improvement-program-2411261) | Rewrites its databases about 80 times over each day | Confirmed and [reported to Intel](https://github.com/ALEX8642/wearwarden/issues/29), no answer yet | |
 | [Filen](#filen-3055), cloud sync | Saves its whole list of files again every minute; more than 80 GB in 2 days for one user | [Reported by a user](https://github.com/ALEX8642/wearwarden/issues/25) and confirmed by Filen, which plans to solve it in its next desktop app | |
+| [Windows notifications](#windows-notifications) | `svchost.exe` rewrites the notification database without a break while some other app keeps reading your notifications: 51 GB in an hour for one user | [Reported](https://github.com/ALEX8642/wearwarden/issues/21) by [two users](https://github.com/ALEX8642/wearwarden/issues/37); which app sets it off on their PCs is not known yet | In the apps: DeskHalo 1.7.1, YASB 2.0.6 |
+| [Brave](#brave) | Saves its settings again and again: 3.3 GB in 24 hours of use for one user | [Reported by users](https://github.com/ALEX8642/wearwarden/issues/18), and [open at Brave](https://github.com/brave/brave-browser/issues/51489) since 2025-12-15 | |
 | [Firefox](#firefox-16202) | Saves your open tabs every 15 seconds | By design, and there is a setting | |
 
 Found another one? [Open an issue](https://github.com/ALEX8642/wearwarden/issues/new), or use "Send a report" in a WearWarden alert, which needs no account.
@@ -113,6 +115,58 @@ Filen is a cloud sync and backup program. A WearWarden user with a great many sm
 **History**
 - 2026-12-31: reported by a user, who had already told Filen
 - 2026-12-31: Filen's answer, passed on by the user: the cause is known, and the next desktop app is meant to solve it
+
+### Windows notifications
+Status: **reported by two users**, 2026-12-31 and 2027-01-01, both on Windows 11 build 26300.10251. [Issue #21](https://github.com/ALEX8642/wearwarden/issues/21),
+[issue #37](https://github.com/ALEX8642/wearwarden/issues/37). We have not been able to make it happen: three PCs on builds 26300.10251 and
+26300.10253 are quiet.
+
+WearWarden names `svchost.exe`, because the Windows Push Notifications User Service does the writing. An app that reads
+your notifications can be what makes it write.
+
+| Reported | Written |
+|---|---|
+| First user, measured for 2 minutes | 4 GB, about 127 GB an hour. The drive's own counter agreed |
+| Second user, in 1 hour of a day | 51 GB, of which 49.1 GB into the same 4.2 MB of `wpndatabase.db-wal` |
+
+- **What sets it off, in the cases that were solved:** apps that show notifications in their own way asked Windows for the whole list
+  again and again, and the service wrote to its database each time. Closing the app stopped the writing in
+  [DeskHalo](https://github.com/consoleisrealistic/DeskHalo-dynamic-island-for-windows/issues/3) and in
+  [YASB](https://github.com/amnweb/yasb/issues/1007). That one was on build 26100, so it is not only Insider builds. Both apps
+  have changed how they read notifications. Why reading makes Windows write so much is not known.
+- **Not known yet:** whether the same is behind the two reports here.
+- **Where the files are:** `%LOCALAPPDATA%\Microsoft\Windows\Notifications`
+- **What you can do:** close apps that show or mirror notifications, such as custom taskbars and "Dynamic Island" apps, one at a
+  time, and see whether the writing stops. Update them: DeskHalo 1.7.1 and YASB 2.0.6 have the change. Clearing all notifications
+  stopped it for one YASB user.
+- **Starting with a new database:** it helped the first user here. It did not help the DeskHalo and YASB users, whose apps were still running.
+
+**History**
+- 2026-12-31: first report, with measurements
+- 2027-01-01: second report, from a WearWarden alert
+
+### Brave
+Status: **reported by users**, 2027-01-01. [Issue #18](https://github.com/ALEX8642/wearwarden/issues/18). We have not measured it.
+Brave has had [an open issue about it](https://github.com/brave/brave-browser/issues/51489) since 2025-12-15, which names the same files.
+
+| In 24 hours of use, one user | Size | Written |
+|---|---|---|
+| `Preferences` | 613 KB | 1.1 GB, about 1,800 times its size |
+| `Local State` | 100 KB | 199 MB, about 2,000 times its size |
+| `Network\TransportSecurity` | 921 KB | 53 MB |
+| All that Brave rewrote | | at least 3.3 GB |
+
+- **What the files are:** settings and site information. If each save writes the whole file, `Preferences` was saved
+  about every 48 seconds.
+- **Why:** not known. A Brave developer wrote that almost all of this comes from Chromium, which Brave is built on. We have no
+  reports of other browsers built on it to compare with.
+- **What it means:** about 1.2 TB a year at that rate. That alone will not wear out a modern SSD.
+- **What you can do:** nothing that we have tested. Users in Brave's issue suspect Brave Rewards; a developer there says to turn
+  off the items in `brave://rewards`, under Ad settings, and restart Brave.
+
+**History**
+- 2025-12-15: reported to Brave, by someone else
+- 2027-01-01: the first figures with file names, from a WearWarden alert
 
 ### Firefox 162.0.2
 Status: **by design**, and there is a setting. Test only: one virtual machine, 2026-12-28.
