@@ -7,7 +7,7 @@ user say so. None of it is a verdict on the company.
 |---|---|---|---|
 | [Intel Computing Improvement Program](#intel-computing-improvement-program-2411261) | Rewrites its databases about 80 times over each day | Confirmed and [reported to Intel](https://github.com/ALEX8642/wearwarden/issues/29), no answer yet | |
 | [Filen](#filen-3055), cloud sync | Saves its whole list of files again every minute; more than 80 GB in 2 days for one user | [Reported by a user](https://github.com/ALEX8642/wearwarden/issues/25) and confirmed by Filen, which plans to solve it in its next desktop app | |
-| [Windows notifications](#windows-notifications) | `svchost.exe` rewrites the notification database without a break while another app keeps asking Windows for your notifications: about 3.1 TB in a day or two for one user | Cause [shown by a user](https://github.com/ALEX8642/wearwarden/issues/21), and by the makers of several apps. Open in Windows; [a second report](https://github.com/ALEX8642/wearwarden/issues/37) | In the apps: Smooth 0.7.2, DeskHalo 1.7.1, YASB 2.0.6 |
+| [Windows notifications](#windows-notifications) | `svchost.exe` rewrites the notification database without a break while another app keeps asking Windows for your notifications: 57 to 73 GB an hour for one user | Cause [shown by a user](https://github.com/ALEX8642/wearwarden/issues/21), and by the makers of several apps. Open in Windows; [a second report](https://github.com/ALEX8642/wearwarden/issues/37) | In the apps: Smooth 0.7.2, DeskHalo 1.7.1, YASB 2.0.6 |
 | [Brave](#brave) | Saves its settings again and again: 3.3 GB in 24 hours of use for one user | [Reported by users](https://github.com/ALEX8642/wearwarden/issues/18), and [open at Brave](https://github.com/brave/brave-browser/issues/51489) since 2025-12-15 | |
 | [Firefox](#firefox-16202) | Saves your open tabs every 15 seconds | By design, and there is a setting | |
 
@@ -133,7 +133,8 @@ The user in #21 found that a custom taskbar, [Smooth](https://github.com/fursone
 | Smooth 0.6.0 running again, 10 seconds | 204 MB, about 73 GB an hour |
 | Smooth 0.7.2 running, 35 seconds | 0 |
 
-- **What it came to:** the drive's own counter rose from 52.3 to 55.4 TB between the first report and the fix.
+- **What it came to:** the drive's own counter, which covers everything on the PC, rose from 52.3 to 55.4 TB between the first
+  report and the fix. With Smooth updated, the whole drive was down to 0.8 GB an hour.
 - **Cause:** for every waiting notification, each request makes Windows delete and write again the same 616 rows of settings, about 6 MB. Smooth 0.6.0
   asked whenever the database had changed, and its own request changed it, so it never stopped.
 - **Other apps with the same problem:** [DeskHalo](https://github.com/consoleisrealistic/DeskHalo-dynamic-island-for-windows/issues/3) and
