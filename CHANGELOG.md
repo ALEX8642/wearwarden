@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.1 (alpha)
 - After an update, WearWarden no longer shows and reports errors of the version before it as its own.
 - A report about an alert names the program's version even if the PC was restarted in between.
 - A problem report says why the service is not running, if Windows knows.
