@@ -37,6 +37,16 @@
       "avoidable": true,
       "fix": "Close apps that show notifications their own way, such as custom taskbars, one at a time. If the writing stops, update that app. Smooth 0.7.2, DeskHalo 1.7.1 and YASB 2.0.6 changed this.",
       "link": "https://github.com/ALEX8642/wearwarden/blob/main/docs/known-heavy-writers.md"
+    },
+    {
+      "publisher": "Brave Software, Inc.",
+      "program": "brave.exe",
+      "files": ["Preferences", "Local State"],
+      "what": "Brave's settings and its own notes, such as when it last synced. When one of them changes, it saves the whole file again.",
+      "avoidable": false,
+      "fix": "If you use Brave Sync, turning it off means fewer saves.",
+      "cost": "Bookmarks, passwords and the rest no longer sync between your devices.",
+      "link": "https://github.com/ALEX8642/wearwarden/blob/main/docs/known-heavy-writers.md"
     }
   ]
 }

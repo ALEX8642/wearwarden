@@ -8,7 +8,7 @@ user say so. None of it is a verdict on the company.
 | [Intel Computing Improvement Program](#intel-computing-improvement-program-2411261) | Rewrites its databases about 80 times over each day | Confirmed and [reported to Intel](https://github.com/ALEX8642/wearwarden/issues/29), no answer yet | |
 | [Filen](#filen-3055), cloud sync | Saves its whole list of files again every minute; more than 80 GB in 2 days for one user | [Reported by a user](https://github.com/ALEX8642/wearwarden/issues/25) and confirmed by Filen, which plans to solve it in its next desktop app | |
 | [Windows notifications](#windows-notifications) | `svchost.exe` rewrites the notification database without a break while another app keeps asking Windows for your notifications: 57 to 73 GB an hour for one user | Cause [shown by a user](https://github.com/ALEX8642/wearwarden/issues/21), and by the makers of several apps. Open in Windows; [a second report](https://github.com/ALEX8642/wearwarden/issues/37) | In the apps: Smooth 0.7.2, DeskHalo 1.7.1, YASB 2.0.6 |
-| [Brave](#brave) | Saves its settings again and again: 3.3 GB in 24 hours of use for one user | [Reported by users](https://github.com/ALEX8642/wearwarden/issues/18), and [open at Brave](https://github.com/brave/brave-browser/issues/51489) since 2025-12-15 | |
+| [Brave](#brave) 1.101.68 | Saves its settings files again and again, more so with Sync on: at least 3.3 GB in 24 hours of use for one user | By design, mostly from Chromium, and [low priority at Brave](https://github.com/brave/brave-browser/issues/51489). [A fix for one part](https://github.com/brave/brave-core/pull/42688) is proposed | |
 | [Firefox](#firefox-16202) | Saves your open tabs every 15 seconds | By design, and there is a setting | |
 
 Found another one? [Open an issue](https://github.com/ALEX8642/wearwarden/issues/new), or use "Send a report" in a WearWarden alert, which needs no account.
@@ -152,8 +152,9 @@ The user in #21 found that a custom taskbar, [Smooth](https://github.com/fursone
 - 2027-01-01: the first user finds the app that sets it off, and measures the version that solves it
 
 ### Brave
-Status: **reported by users**, 2027-01-01. [Issue #18](https://github.com/ALEX8642/wearwarden/issues/18). We have not measured it.
-Brave has had [an open issue about it](https://github.com/brave/brave-browser/issues/51489) since 2025-12-15, which names the same files.
+Status: **by design**, with parts that can be avoided. Reported by a user, 2027-01-01. [Issue #18](https://github.com/ALEX8642/wearwarden/issues/18). We have not measured it.
+Brave 1.101.68 on Windows 11 build 26300.10253. Brave has had [an open issue about it](https://github.com/brave/brave-browser/issues/51489) since
+2025-12-15, which names the same files.
 
 | In 24 hours of use, one user | Size | Written |
 |---|---|---|
@@ -162,17 +163,27 @@ Brave has had [an open issue about it](https://github.com/brave/brave-browser/is
 | `Network\TransportSecurity` | 921 KB | 53 MB |
 | All that Brave rewrote | | at least 3.3 GB |
 
-- **What the files are:** settings and site information. If each save writes the whole file, `Preferences` was saved
-  about every 48 seconds.
-- **Why:** not known. A Brave developer wrote that almost all of this comes from Chromium, which Brave is built on. We have no
-  reports of other browsers built on it to compare with.
+- **Why:** `Preferences` and `Local State` hold your settings, but also Brave's own notes, such as when it last synced. When one
+  of them changes, the whole file is saved again. Brave's developers say so in the issue, and that
+  [Chromium](https://issues.chromium.org/issues/41198599), which Brave is built on, has worked this way for years: after a power
+  loss, all settings are old but fit together.
+- **With Sync on it is more.** Brave [measured](https://github.com/brave/brave-browser/issues/51489) its idle browser (1.90.128, on Linux) in
+  45-minute runs. With Sync on
+  it saved `Preferences` 88 times and `Local State` 48 times; with Sync off `Local State` was saved 6 times and `Preferences` too
+  little to be in the list. The user above had about 1,800 saves in 24 hours, if each save writes the whole file. We do not know
+  whether they use Sync.
+- **Two causes that are Brave's own, found by users:** it counts DNS requests and saves the count to `Local State` every 20 seconds
+  ([proposed fix](https://github.com/brave/brave-core/pull/42688); the code is in 1.101.68), and with Sync on it
+  [asks the server every 30 seconds](https://github.com/brave/brave-browser/issues/62799) and then writes
+  `Web Data`, `Login Data` and `Nigori.bin`, even when nothing is new.
 - **What it means:** about 1.2 TB a year at that rate. That alone will not wear out a modern SSD.
-- **What you can do:** nothing that we have tested. Users in Brave's issue suspect Brave Rewards; a developer there says to turn
-  off the items in `brave://rewards`, under Ad settings, and restart Brave.
+- **What you can do:** if you use Sync and can do without it, turn it off. We have not tested how much that saves.
 
 **History**
 - 2025-12-15: reported to Brave, by someone else
-- 2027-01-01: the first figures with file names, from a WearWarden alert
+- 2026-06-11: Brave gives it a low priority, and is open to patches
+- 2026-12-14: a user proposes a fix for the DNS count
+- 2027-01-01: the first figures with file names from a WearWarden alert
 
 ### Firefox 162.0.2
 Status: **by design**, and there is a setting. Test only: one virtual machine, 2026-12-28.
