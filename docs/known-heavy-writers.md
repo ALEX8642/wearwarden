@@ -167,13 +167,15 @@ Brave 1.101.68 on Windows 11 build 26300.10253. Brave has had [an open issue abo
   of them changes, the whole file is saved again. Brave's developers say so in the issue, and that
   [Chromium](https://issues.chromium.org/issues/41198599), which Brave is built on, has worked this way for years: after a power
   loss, all settings are old but fit together.
-- **With Sync on it is more.** Brave [measured](https://github.com/brave/brave-browser/issues/51489) its idle browser for 45 minutes. With Sync on
+- **With Sync on it is more.** Brave [measured](https://github.com/brave/brave-browser/issues/51489) its idle browser (1.90.128, on Linux) in
+  45-minute runs. With Sync on
   it saved `Preferences` 88 times and `Local State` 48 times; with Sync off `Local State` was saved 6 times and `Preferences` too
   little to be in the list. The user above had about 1,800 saves in 24 hours, if each save writes the whole file. We do not know
   whether they use Sync.
 - **Two causes that are Brave's own, found by users:** it counts DNS requests and saves the count to `Local State` every 20 seconds
   ([proposed fix](https://github.com/brave/brave-core/pull/42688); the code is in 1.101.68), and with Sync on it
-  [asks the server every 30 seconds](https://github.com/brave/brave-browser/issues/62799) and writes even when nothing is new.
+  [asks the server every 30 seconds](https://github.com/brave/brave-browser/issues/62799) and then writes
+  `Web Data`, `Login Data` and `Nigori.bin`, even when nothing is new.
 - **What it means:** about 1.2 TB a year at that rate. That alone will not wear out a modern SSD.
 - **What you can do:** if you use Sync and can do without it, turn it off. We have not tested how much that saves.
 
